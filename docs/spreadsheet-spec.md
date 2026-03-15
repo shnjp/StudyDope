@@ -66,7 +66,8 @@ Google Spreadsheetは親が管理するデータの入れ物。子供にはURL�
 | H | **予定日** | `2026-03-12`（目次登録時に自動計算） |
 | I | ステータス | `未着手` / `完了` / `やり残し` |
 | J | 完了日時 | `2026-03-12 20:30` |
-| K | 備考 | |
+| K | 写真URL（Google Drive） | `https://drive.google.com/...` |
+| L | 備考 | |
 
 **セルの色の凡例（G列・H列）：**
 
@@ -89,7 +90,8 @@ AIが宿題写真から検出した間違い・不明箇所を蓄積する。将
 | D | パート名 | `p.10-12 かけ算` |
 | E | マーク種別 | `❌` / `△` |
 | F | AIコメント | `かけ算の繰り上がりで間違いあり` |
-| G | 復習済み | `FALSE` |
+| G | 写真URL（Google Drive） | `https://drive.google.com/...` |
+| H | 復習済み | `FALSE` |
 
 ### 褒美ポイント
 
@@ -126,6 +128,9 @@ AIが宿題写真から検出した間違い・不明箇所を蓄積する。将
 | `REMINDER_TIMES` | 夜の催促通知時刻（複数指定可） | `20:00,21:30` |
 | `DISCORD_CHILD_CHANNEL_ID` | #子供勉強のチャンネルID | - |
 | `DISCORD_PARENT_USER_ID` | 親のDiscordユーザーID（権限判定に使用） | - |
+| `GDRIVE_HOMEWORK_FOLDER_ID` | 宿題写真の保存先Google DriveフォルダID | - |
+| `GDRIVE_TOC_FOLDER_ID` | 目次写真の保存先Google DriveフォルダID | - |
+| `GDRIVE_SCHEDULE_FOLDER_ID` | スケジュールPDFの保存先Google DriveフォルダID | - |
 
 **日程タイプ定義：**
 
