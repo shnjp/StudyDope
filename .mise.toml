@@ -1,0 +1,6 @@
+[tools]
+node = "latest"
+pnpm = "latest"
+
+[env]
+_.path = ["~/.vite-plus/bin"]

@@ -15,8 +15,8 @@ Discordも AWSも使わず、コマンドラインで全機能を動かせる状
 
 ### 1-1. プロジェクト基盤
 
-- [ ] pnpm + TypeScript + Node.js プロジェクトセットアップ
-- [ ] Vitest によるテスト環境構築
+- [x] pnpm + TypeScript + Node.js プロジェクトセットアップ
+- [x] Vitest によるテスト環境構築
 - [ ] Google Sheets API 認証・読み書き基盤
 - [ ] AIプロバイダー抽象インターフェース定義（`AIAnalyzer`）
 - [ ] Gemini API 連携実装
