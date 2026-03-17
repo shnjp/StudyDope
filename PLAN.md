@@ -18,8 +18,8 @@ Discordも AWSも使わず、コマンドラインで全機能を動かせる状
 - [x] pnpm + TypeScript + Node.js プロジェクトセットアップ
 - [x] Vitest によるテスト環境構築
 - [x] Google Sheets API 認証・読み書き基盤
-- [ ] AIプロバイダー抽象インターフェース定義（`AIAnalyzer`）
-- [ ] Gemini API 連携実装
+- [x] AIプロバイダー抽象インターフェース定義（`AIAnalyzer`）
+- [x] Gemini API 連携実装
 
 ### 1-2. Spreadsheet / Google Drive 読み書き
 

@@ -19,14 +19,14 @@
 
 ## 技術スタック
 
-| 分類 | 技術 |
-|------|------|
-| Runtime | TypeScript |
-| Cloud | AWS (Lambda, Step Functions, EventBridge, API Gateway, SSM) |
-| Bot | Discord Interactions Webhook |
-| データ管理 | Google Spreadsheet |
-| AI | Gemini（AI基盤は可換な設計） |
-| ゲーム連携 | Nintendo みまもりSwitch（スクレイピング） |
+| 分類       | 技術                                                        |
+| ---------- | ----------------------------------------------------------- |
+| Runtime    | TypeScript                                                  |
+| Cloud      | AWS (Lambda, Step Functions, EventBridge, API Gateway, SSM) |
+| Bot        | Discord Interactions Webhook                                |
+| データ管理 | Google Spreadsheet                                          |
+| AI         | Gemini（AI基盤は可換な設計）                                |
+| ゲーム連携 | Nintendo みまもりSwitch（スクレイピング）                   |
 
 ## ドキュメント
 

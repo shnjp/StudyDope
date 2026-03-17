@@ -78,6 +78,7 @@ Discord Interactions Webhookを受け取るエントリーポイント。
 非同期処理のオーケストレーション。
 
 **写真報告フロー：**
+
 ```
 1. 写真をGoogle Driveの所定フォルダに保存
 2. AI Analyzer Lambdaを呼び出し（完了判定・マーク検出）
@@ -88,6 +89,7 @@ Discord Interactions Webhookを受け取るエントリーポイント。
 ```
 
 **ご褒美付与フロー：**
+
 ```
 1. Switch Control Lambdaを呼び出し
 2. 成功 → Discord に報告
@@ -103,24 +105,24 @@ AIプロバイダーを差し替えられるよう、インターフェースを
 
 ```typescript
 interface AIAnalyzer {
-  analyzeHomeworkPhoto(imageUrl: string, context: HomeworkContext): Promise<HomeworkAnalysisResult>
+  analyzeHomeworkPhoto(imageUrl: string, context: HomeworkContext): Promise<HomeworkAnalysisResult>;
 }
 
 interface HomeworkContext {
-  todayTasks: Task[]    // 当日分のタスク
-  carryoverTasks: Task[] // やり残し（前日以前の未完了）
-  futureTasks: Task[]   // 先取り候補（期限がまだ先のタスク）
+  todayTasks: Task[]; // 当日分のタスク
+  carryoverTasks: Task[]; // やり残し（前日以前の未完了）
+  futureTasks: Task[]; // 先取り候補（期限がまだ先のタスク）
 }
 
 interface HomeworkAnalysisResult {
-  matchedTaskId: string | null  // 対応するタスクID（やり残し・先取りも含めて特定）
-  isAmbiguous: boolean          // タスクの特定ができなかった場合 true
-  isCarryover: boolean          // やり残しタスクの消化か
-  isAdvance: boolean            // 先取りか
-  isCompleted: boolean          // 宿題をやったか
-  suspiciousCopying: boolean    // 丸写し疑惑
-  mistakes: MistakeRecord[]     // ❌マークの箇所
-  unclear: UnclearRecord[]      // △マークの箇所
+  matchedTaskId: string | null; // 対応するタスクID（やり残し・先取りも含めて特定）
+  isAmbiguous: boolean; // タスクの特定ができなかった場合 true
+  isCarryover: boolean; // やり残しタスクの消化か
+  isAdvance: boolean; // 先取りか
+  isCompleted: boolean; // 宿題をやったか
+  suspiciousCopying: boolean; // 丸写し疑惑
+  mistakes: MistakeRecord[]; // ❌マークの箇所
+  unclear: UnclearRecord[]; // △マークの箇所
 }
 ```
 
@@ -172,11 +174,11 @@ Nintendo みまもりSwitch にスクレイピングでアクセスしてゲー�
 
 EventBridgeからトリガーされる定期処理。
 
-| スケジュール | 処理内容 |
-|------------|---------|
-| 毎日 04:00 JST | 前日の未完了タスクをやり残しとしてマーク、当日の日次計画を有効化 |
-| 毎日 07:00 JST | 今日のタスク一覧（やり残し含む）をDiscordに投稿 |
-| 毎30分 | Spreadsheetの催促設定と現在時刻・ノルマ達成状況を照合し、未達成なら子供にDiscordで催促通知 |
+| スケジュール   | 処理内容                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------ |
+| 毎日 04:00 JST | 前日の未完了タスクをやり残しとしてマーク、当日の日次計画を有効化                           |
+| 毎日 07:00 JST | 今日のタスク一覧（やり残し含む）をDiscordに投稿                                            |
+| 毎30分         | Spreadsheetの催促設定と現在時刻・ノルマ達成状況を照合し、未達成なら子供にDiscordで催促通知 |
 
 催促タイミング（例：20:00, 21:30）はSpreadsheetの設定シートで複数指定できる。EventBridgeは30分ごとに起動し、設定時刻に一致した場合のみ通知を送る。
 
@@ -184,11 +186,11 @@ EventBridgeからトリガーされる定期処理。
 
 ## 設定・シークレット管理
 
-| 種別 | 管理場所 | 例 |
-|------|---------|---|
-| APIキー・トークン | AWS SSM Parameter Store (SecureString) | Discord Bot Token, Google API Key, Nintendo認証情報 |
-| 子供ごとの設定値 | Google Spreadsheet 設定シート | 通知時刻、優先度プロンプト、親アカウントID |
-| チャンネルID → SpreadsheetIDマッピング | AWS SSM Parameter Store | `{ "チャンネルID": "SpreadsheetID" }` の対応表 |
+| 種別                                   | 管理場所                               | 例                                                  |
+| -------------------------------------- | -------------------------------------- | --------------------------------------------------- |
+| APIキー・トークン                      | AWS SSM Parameter Store (SecureString) | Discord Bot Token, Google API Key, Nintendo認証情報 |
+| 子供ごとの設定値                       | Google Spreadsheet 設定シート          | 通知時刻、優先度プロンプト、親アカウントID          |
+| チャンネルID → SpreadsheetIDマッピング | AWS SSM Parameter Store                | `{ "チャンネルID": "SpreadsheetID" }` の対応表      |
 
 子供を追加するときは、SSMのマッピングにエントリを追加するだけでよい設計にする。
 
@@ -205,12 +207,13 @@ DiscordのRoleは使わず、Botがユーザーを判定する。
 
 対話フローの「待ち状態」を管理する。
 
-| 状態キー | 内容 | TTL |
-|---------|------|-----|
-| `confirm:{channelId}:{userId}` | 目次・スケジュール登録の確認待ち（登録候補データを保持） | 30分 |
-| `question:{channelId}:{userId}` | タスク特定の問い合わせ待ち（候補タスク一覧を保持） | 10分 |
+| 状態キー                        | 内容                                                     | TTL  |
+| ------------------------------- | -------------------------------------------------------- | ---- |
+| `confirm:{channelId}:{userId}`  | 目次・スケジュール登録の確認待ち（登録候補データを保持） | 30分 |
+| `question:{channelId}:{userId}` | タスク特定の問い合わせ待ち（候補タスク一覧を保持）       | 10分 |
 
 **割り込み時の挙動：**
+
 - 待ち状態中に同じユーザーから別の操作が来た場合、現在の待ち状態をキャンセルして新しい操作を開始する
 - キャンセルしたことをメッセージに含める（例：「さっきの登録はキャンセルしたよ。改めて…」）
 - TTL切れの場合も同様にキャンセル扱いとし、「さっきの操作はタイムアウトしたよ。もう一度送ってくれ」と返す
