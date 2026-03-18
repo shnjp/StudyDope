@@ -23,8 +23,10 @@ Discordも AWSも使わず、コマンドラインで全機能を動かせる状
 
 ### 1-2. Spreadsheet / Google Drive 読み書き
 
-- [ ] Google Drive API 認証・アップロード基盤
-- [ ] ファイル保存フォルダ構成の初期化（宿題写真・目次・スケジュールPDF）
+- [x] Google Drive API 認証・アップロード基盤
+- [x] ファイル保存フォルダ構成の初期化（宿題写真・目次・スケジュールPDF）
+- [x] スプレッドシート初期化コマンド（initSpreadsheet）
+- [x] スプレッドシート診断コマンド（doctorSpreadsheet）
 - [ ] 画像・PDFをDiscordからダウンロード → Google Driveへアップロード
   - 宿題写真: `宿題写真/YYYY-MM/` 配下に保存
   - 目次写真: `目次写真/` 配下に保存

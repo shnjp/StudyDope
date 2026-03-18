@@ -4,3 +4,7 @@ pnpm = "latest"
 
 [env]
 _.path = ["~/.vite-plus/bin"]
+_.file = ".env"
+
+[tasks.studydope]
+run = "node --import tsx/esm src/cli.ts"

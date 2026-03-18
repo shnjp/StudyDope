@@ -1,17 +1,8 @@
 import { google } from "googleapis";
+import { createGoogleAuth } from "./auth.js";
 
 function createSheetsClient() {
-  const keyJson = process.env.GOOGLE_SERVICE_ACCOUNT_KEY;
-  if (!keyJson) {
-    throw new Error("GOOGLE_SERVICE_ACCOUNT_KEY is not set");
-  }
-
-  const credentials = JSON.parse(keyJson) as object;
-  const auth = new google.auth.GoogleAuth({
-    credentials,
-    scopes: ["https://www.googleapis.com/auth/spreadsheets"],
-  });
-
+  const auth = createGoogleAuth(["https://www.googleapis.com/auth/spreadsheets"]);
   return google.sheets({ version: "v4", auth });
 }
 

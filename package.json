@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@google/generative-ai": "^0.24.1",
+    "commander": "^14.0.3",
     "googleapis": "^171.4.0"
   },
   "devDependencies": {
@@ -31,5 +32,15 @@
     "onlyBuiltDependencies": [
       "esbuild"
     ]
+  },
+  "cspell": {
+    "version": "0.2",
+    "ignorePaths": [],
+    "dictionaryDefinitions": [],
+    "words": [
+      "studydope"
+    ],
+    "ignoreWords": [],
+    "import": []
   }
 }
