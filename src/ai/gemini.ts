@@ -5,11 +5,23 @@ import type {
   HomeworkAnalysisResult,
   ImageInput,
   OperationIntent,
+  SapixMasterSchedule,
+  SapixTimetable,
   ScheduleAnalysisResult,
   TocAnalysisResult,
 } from "./interface.js";
 
-const MODEL = "gemini-2.0-flash";
+const MODEL = "gemini-2.5-pro";
+
+// https://ai.google.dev/pricing (Gemini 2.5 Pro)
+const PRICE_INPUT_PER_1M = 1.25; // USD (≤200K tokens)
+const PRICE_OUTPUT_PER_1M = 10.0; // USD (≤200K tokens)
+
+export type GeminiUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+};
 
 function createClient(): GoogleGenerativeAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -30,30 +42,54 @@ function imageTopart(image: ImageInput): Part {
   };
 }
 
-async function generateJson<T>(
-  genai: GoogleGenerativeAI,
-  parts: Part[],
-  systemInstruction: string,
-): Promise<T> {
-  const model = genai.getGenerativeModel({
-    model: MODEL,
-    systemInstruction,
-    generationConfig: { responseMimeType: "application/json" },
-  });
-  const result = await model.generateContent({ contents: [{ role: "user", parts }] });
-  return JSON.parse(result.response.text()) as T;
-}
-
 export class GeminiAnalyzer implements AIAnalyzer {
   private genai: GoogleGenerativeAI;
+  private inputTokens = 0;
+  private outputTokens = 0;
 
   constructor() {
     this.genai = createClient();
   }
 
+  getUsage(): GeminiUsage {
+    const estimatedCostUsd =
+      (this.inputTokens / 1_000_000) * PRICE_INPUT_PER_1M +
+      (this.outputTokens / 1_000_000) * PRICE_OUTPUT_PER_1M;
+    return { inputTokens: this.inputTokens, outputTokens: this.outputTokens, estimatedCostUsd };
+  }
+
+  private async generateJson<T>(parts: Part[], systemInstruction: string): Promise<T> {
+    const model = this.genai.getGenerativeModel({
+      model: MODEL,
+      systemInstruction,
+      generationConfig: { responseMimeType: "application/json" },
+    });
+    const result = await model.generateContent({ contents: [{ role: "user", parts }] });
+    const usage = result.response.usageMetadata;
+    if (usage) {
+      this.inputTokens += usage.promptTokenCount ?? 0;
+      this.outputTokens += usage.candidatesTokenCount ?? 0;
+    }
+    return JSON.parse(result.response.text()) as T;
+  }
+
+  private async generateText(parts: Part[], systemInstruction: string): Promise<string> {
+    const model = this.genai.getGenerativeModel({
+      model: MODEL,
+      systemInstruction,
+      generationConfig: { temperature: 0 },
+    });
+    const result = await model.generateContent({ contents: [{ role: "user", parts }] });
+    const usage = result.response.usageMetadata;
+    if (usage) {
+      this.inputTokens += usage.promptTokenCount ?? 0;
+      this.outputTokens += usage.candidatesTokenCount ?? 0;
+    }
+    return result.response.text();
+  }
+
   async analyzeToc(image: ImageInput, prompt: string): Promise<TocAnalysisResult> {
-    return generateJson<TocAnalysisResult>(
-      this.genai,
+    return this.generateJson<TocAnalysisResult>(
       [imageTopart(image), { text: prompt }],
       `You are an AI that analyzes a textbook table of contents image.
 Return JSON matching this schema:
@@ -62,8 +98,7 @@ Return JSON matching this schema:
   }
 
   async analyzeSchedule(image: ImageInput, prompt: string): Promise<ScheduleAnalysisResult> {
-    return generateJson<ScheduleAnalysisResult>(
-      this.genai,
+    return this.generateJson<ScheduleAnalysisResult>(
       [imageTopart(image), { text: prompt }],
       `You are an AI that analyzes a study schedule PDF image.
 Return JSON matching this schema:
@@ -73,8 +108,7 @@ Return JSON matching this schema:
 
   async analyzeHomework(images: ImageInput[], prompt: string): Promise<HomeworkAnalysisResult> {
     const parts: Part[] = [...images.map(imageTopart), { text: prompt }];
-    return generateJson<HomeworkAnalysisResult>(
-      this.genai,
+    return this.generateJson<HomeworkAnalysisResult>(
       parts,
       `You are an AI that analyzes homework photos.
 Return JSON matching this schema:
@@ -83,8 +117,7 @@ Return JSON matching this schema:
   }
 
   async parseOperationIntent(text: string): Promise<OperationIntent> {
-    return generateJson<OperationIntent>(
-      this.genai,
+    return this.generateJson<OperationIntent>(
       [{ text }],
       `You are an AI that parses Japanese natural language into a structured operation intent.
 Return JSON matching one of these schemas:
@@ -97,12 +130,156 @@ Return JSON matching one of these schemas:
   }
 
   async parseCorrectionIntent(text: string): Promise<CorrectionIntent> {
-    return generateJson<CorrectionIntent>(
-      this.genai,
+    return this.generateJson<CorrectionIntent>(
       [{ text }],
       `You are an AI that parses Japanese natural language into a task correction.
 Return JSON matching this schema:
 { "taskNumber": number, "newMinutes": number }`,
     );
   }
+
+  async analyzeSapixMasterSchedule(
+    schedulePdf: ImageInput,
+    prompt: string,
+  ): Promise<SapixMasterSchedule> {
+    return this.generateJson<SapixMasterSchedule>(
+      [imageTopart(schedulePdf), { text: prompt }],
+      `You are an AI that analyzes a SAPIX (Japanese cram school) annual schedule PDF.
+Extract all lesson dates with D-numbers, test schedules, and special periods.
+Return JSON matching this schema:
+{
+  "schoolYear": number,
+  "grade": string,
+  "school": string,
+  "lessonDates": [{ "date": "YYYY-MM-DD", "dayOfWeek": string, "dNumber": string }],
+  "tests": [{
+    "name": string,
+    "date": "YYYY-MM-DD",
+    "dayOfWeek": string,
+    "timeRange": string,
+    "scope": string,
+    "newCourseStartDate": "YYYY-MM-DD" | null,
+    "textbookRanges": string[] | null
+  }],
+  "specialPeriods": [{ "name": string, "startDate": "YYYY-MM-DD", "endDate": "YYYY-MM-DD", "notes": string | null }]
+}
+Use Japanese for all string values. Date format must be YYYY-MM-DD.`,
+    );
+  }
+
+  async analyzeSapixTimetableRaw(images: ImageInput[]): Promise<string> {
+    return this.generateText(
+      [...images.map(imageTopart), { text: "時間割を読み取ってください。" }],
+      `この画像は塾の時間割表です。
+
+まず校舎名と学年を答えてください:
+school\t（校舎名）
+grade\t（学年）
+
+次に2段階で答えてください。
+
+【ステップ1】クラス名と科目セルを直接囲む内側の罫線ごとに1グループとして列挙してください。同じ学年でも別の罫線で囲まれていれば別グループです:
+group\tグループ番号\tクラス名（カンマ区切り）
+
+【ステップ2】各グループの曜日ごとの科目を列挙してください。
+グループ内の全セルに書かれた科目を全て集めて1つのリストにしてください:
+schedule\tグループ番号\t曜日\t科目（カンマ区切り）
+
+- 曜日は1文字（月火水木金土日）
+- コードブロック（\`\`\`）は使わない`,
+    );
+  }
+
+  async analyzeSapixTimetable(images: ImageInput[]): Promise<SapixTimetable> {
+    return parseTimetableTsv(await this.analyzeSapixTimetableRaw(images));
+  }
+}
+
+export function parseTimetableTsv(tsv: string): SapixTimetable {
+  const cleaned = tsv.replace(/```[\w]*\n?/g, "").trim();
+  const lines = cleaned
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let school = "";
+  let grade = "";
+  // group番号 → クラス名リスト
+  const groupClasses = new Map<string, string[]>();
+  // group番号 → 曜日 → 科目リスト
+  const groupSchedule = new Map<string, Map<string, string[]>>();
+  // フォールバック: 旧形式 クラス → 曜日 → 科目
+  const classMap = new Map<string, Map<string, string[]>>();
+
+  for (const line of lines) {
+    const cols = line.split("\t");
+    if (cols[0] === "school") {
+      school = cols[1]?.trim() ?? "";
+      continue;
+    }
+    if (cols[0] === "grade") {
+      grade = cols[1]?.trim() ?? "";
+      continue;
+    }
+
+    if (cols[0] === "group" && cols.length >= 3) {
+      const groupId = cols[1].trim();
+      const classes = cols[2]
+        .split(",")
+        .map((c) => c.trim().replace(/\s+/g, ""))
+        .filter(Boolean);
+      groupClasses.set(groupId, classes);
+      continue;
+    }
+
+    if (cols[0] === "schedule" && cols.length >= 4) {
+      const groupId = cols[1].trim();
+      const dayOfWeek = cols[2].trim();
+      const subjects = cols[3]
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!groupSchedule.has(groupId)) groupSchedule.set(groupId, new Map());
+      groupSchedule.get(groupId)!.set(dayOfWeek, subjects);
+      continue;
+    }
+
+    // フォールバック: 旧形式 クラス\t曜日\t科目
+    if (cols.length < 3) continue;
+    if (cols[1].trim() === "曜日") continue;
+    const classes = cols[0]
+      .split(",")
+      .map((c) => c.trim().replace(/\s+/g, ""))
+      .filter(Boolean);
+    const dayOfWeek = cols[1].trim();
+    const subjects = cols[2]
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (!classes.length || !dayOfWeek || !subjects.length) continue;
+    for (const className of classes) {
+      if (!classMap.has(className)) classMap.set(className, new Map());
+      classMap.get(className)!.set(dayOfWeek, subjects);
+    }
+  }
+
+  // グループ形式が使われていればそちらを優先
+  if (groupClasses.size > 0) {
+    for (const [groupId, classes] of groupClasses) {
+      const schedule = groupSchedule.get(groupId) ?? new Map<string, string[]>();
+      for (const className of classes) {
+        if (!classMap.has(className)) classMap.set(className, new Map());
+        for (const [day, subjects] of schedule) {
+          classMap.get(className)!.set(day, subjects);
+        }
+      }
+    }
+  }
+
+  const classes = Array.from(classMap.entries()).map(([className, days]) => ({
+    className,
+    schedule: Array.from(days.entries()).map(([dayOfWeek, subjects]) => ({ dayOfWeek, subjects })),
+  }));
+
+  return { school, grade, classes };
 }

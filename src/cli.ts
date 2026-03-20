@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { driveCommand } from "./commands/drive.js";
+import { scheduleCommand } from "./commands/schedule.js";
 import { spreadsheetCommand } from "./commands/spreadsheet.js";
 
 const program = new Command();
@@ -9,5 +10,6 @@ program.name("studydope").description("StudyDope CLI").version("0.1.0");
 
 program.addCommand(spreadsheetCommand);
 program.addCommand(driveCommand);
+program.addCommand(scheduleCommand);
 
 program.parse();

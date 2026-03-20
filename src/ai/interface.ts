@@ -57,6 +57,58 @@ export interface CorrectionIntent {
   newMinutes: number;
 }
 
+// ---- SAPIXスケジュール解析 ----
+
+/** 年間スケジュールPDFから抽出: 日付×Dナンバー */
+export type SapixLessonDate = {
+  date: string; // "2026-02-09"
+  dayOfWeek: string; // "月"
+  dNumber: string; // "D01"
+};
+
+export type SapixTest = {
+  name: string; // "3月度組分けテスト"
+  date: string; // "2026-03-08"
+  dayOfWeek: string; // "日"
+  timeRange: string; // "13:30〜16:30"
+  scope: string; // "実力テストですので..."
+  newCourseStartDate?: string; // "2026-03-28" (新コース開始日)
+  textbookRanges?: string[]; // ["デイリーサピックス №01〜05"]
+};
+
+export type SapixSpecialPeriod = {
+  name: string; // "春期講習"
+  startDate: string; // "2026-03-28"
+  endDate: string; // "2026-04-02"
+  notes?: string; // "※3/31(火)は休講"
+};
+
+export type SapixMasterSchedule = {
+  schoolYear: number;
+  grade: string; // "5年生"
+  school: string; // "東麻布校"
+  lessonDates: SapixLessonDate[];
+  tests: SapixTest[];
+  specialPeriods: SapixSpecialPeriod[];
+};
+
+/** 時間割PDFから抽出: 全クラスの曜日×科目（クラスは随時変わるため全クラス分を保持） */
+export type SapixClassDay = {
+  dayOfWeek: string; // "月"
+  subjects: string[]; // ["国語A", "国語B"]
+};
+
+export type SapixClassTimetable = {
+  className: string; // "5B"
+  schedule: SapixClassDay[];
+};
+
+export type SapixTimetable = {
+  school: string; // "東麻布校"
+  grade: string; // "4〜6年生"
+  classes: SapixClassTimetable[];
+};
+
 // ---- AIAnalyzer インターフェース ----
 
 export interface AIAnalyzer {
@@ -74,4 +126,10 @@ export interface AIAnalyzer {
 
   /** 自然文から訂正内容を解析する */
   parseCorrectionIntent(text: string): Promise<CorrectionIntent>;
+
+  /** SAPIXの年間スケジュールPDFを解析して日付×Dナンバー・テスト・特別講習を返す */
+  analyzeSapixMasterSchedule(schedulePdf: ImageInput, prompt: string): Promise<SapixMasterSchedule>;
+
+  /** SAPIXの時間割画像（PDF→PNG変換済み）を解析して全クラスの曜日×科目を返す */
+  analyzeSapixTimetable(images: ImageInput[]): Promise<SapixTimetable>;
 }

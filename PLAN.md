@@ -27,6 +27,19 @@ Discordも AWSも使わず、コマンドラインで全機能を動かせる状
 - [x] ファイル保存フォルダ構成の初期化（宿題写真・目次・スケジュールPDF）
 - [x] スプレッドシート初期化コマンド（initSpreadsheet）
 - [x] スプレッドシート診断コマンド（doctorSpreadsheet）
+
+#### 【検証】スケジュールPDF → スプレッドシート書き込み
+
+残ステップに入る前に、スケジュール作成が成立するかを最小構成で検証する。
+
+- [x] CLIでローカルPDFを受け取る（`schedule import sapix-elementary-school --schedule-pdf ... --timetable-pdf ... --class 5B`）
+- [ ] PDFをGoogle DriveのスケジュールPDFフォルダへアップロード
+- [x] GeminiにPDFを渡してスケジュール情報を抽出（Dナンバー・授業日・試験日程・時間割）
+- [x] 抽出結果をコンソール出力して確認
+- [ ] 「スケジュール・もらったテキスト」シートへ書き込み・確認
+
+---
+
 - [ ] 画像・PDFをDiscordからダウンロード → Google Driveへアップロード
   - 宿題写真: `宿題写真/YYYY-MM/` 配下に保存
   - 目次写真: `目次写真/` 配下に保存
