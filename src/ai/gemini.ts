@@ -11,7 +11,7 @@ import type {
   TocAnalysisResult,
 } from "./interface.js";
 
-const MODEL = "gemini-2.5-pro";
+const MODEL = "gemini-3.1-pro-preview";
 
 // https://ai.google.dev/pricing (Gemini 2.5 Pro)
 const PRICE_INPUT_PER_1M = 1.25; // USD (≤200K tokens)
@@ -88,12 +88,59 @@ export class GeminiAnalyzer implements AIAnalyzer {
     return result.response.text();
   }
 
-  async analyzeToc(image: ImageInput, prompt: string): Promise<TocAnalysisResult> {
-    return this.generateJson<TocAnalysisResult>(
-      [imageTopart(image), { text: prompt }],
-      `You are an AI that analyzes a textbook table of contents image.
-Return JSON matching this schema:
-{ "parts": [{ "name": string, "estimatedMinutes": number, "priority": "must"|"normal"|"bonus" }] }`,
+  async analyzeToc(images: ImageInput[], prompt: string): Promise<TocAnalysisResult[]> {
+    return this.generateJson<TocAnalysisResult[]>(
+      [...images.map(imageTopart), { text: prompt }],
+      `You are an AI that analyzes SAPIX (Japanese cram school) textbook images.
+Multiple textbooks may be included. Return a JSON array, one entry per textbook:
+[{
+  "textbookId": string,
+  "subject": string,
+  "textbookName": string,
+  "parts": [{ "name": string, "estimatedMinutes": number, "priority": "must"|"normal"|"bonus" }]
+}]
+
+## Field definitions
+- textbookId: identifier on the cover (e.g. "510-05", "530-05", "52A-01")
+- subject: 科目 (算数, 国語, 理科, 社会)
+- textbookName: full name (e.g. "デイリーサピックス 510-05")
+
+## CRITICAL: Task granularity rules
+Only include sections where the child SOLVES PROBLEMS. Exclude all reading material, explanations, encyclopedias, and answer pages.
+
+### 算数 (510系)
+Extract these as separate parts:
+- デイリーサポート確認編 (must)
+- デイリーサポート実戦編 (normal)
+- Each problem set in the main textbook individually: 総合問題①, 総合問題②, etc. (must)
+- 基礎力トレーニング (must) — daily 1 page × 6 days
+- デイリーチェック (must)
+EXCLUDE: コトノハ (reading)
+
+### 国語 (52A/52B系)
+Extract these as separate parts:
+- 漢字の学習 (must) — split across days
+- 言葉ナビ (must) — split across days
+- 知の冒険「確認しよう」(must) — daily task
+- デイリーチェック (must)
+
+### 理科 (530系)
+Extract these as separate parts:
+- 確認問題 (must)
+- 発展問題 (normal)
+- ポイントチェック (must)
+- デイリーステップ (must) — daily 1 question
+- デイリーチェック (must)
+EXCLUDE: 理科の図鑑, テーマ1〜3 (reading)
+
+### 社会 (540系)
+Extract these as separate parts:
+- デイリーステップ (must)
+- 授業の確認問題・基礎編 (must)
+- 授業の確認問題・発展編 (normal)
+- 授業の確認問題・実戦編 (bonus)
+- デイリーチェック (must)
+EXCLUDE: テーマ学習 (reading), 解答と解説`,
     );
   }
 

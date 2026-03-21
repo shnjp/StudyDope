@@ -4,6 +4,7 @@ import { Command } from "commander";
 import { GeminiAnalyzer } from "../ai/gemini.js";
 import type { SapixClassTimetable, SapixMasterSchedule, SapixTimetable } from "../ai/interface.js";
 import { uploadFile } from "../functions/drive.js";
+import { writeSapixScheduleToSheet } from "../functions/schedule-sheet.js";
 import { readSetting } from "../functions/settings.js";
 import { parseSapixTimetablePdf } from "../sapix/parse-timetable-pdf.js";
 
@@ -110,24 +111,38 @@ const sapixElementaryCommand = new Command("sapix-elementary-school")
         const today = new Date().toISOString().slice(0, 10);
         console.log("\nDriveへアップロード中...");
 
-        const [scheduleFileId, timetableFileId] = await Promise.all([
-          uploadFile({
-            name: `${options.grade}_年間スケジュール_${today}_${basename(options.schedulePdf)}`,
-            mimeType: "application/pdf",
-            stream: createReadStream(options.schedulePdf),
-            parentId: folderId,
-          }),
-          uploadFile({
-            name: `${options.grade}_時間割_${today}_${basename(options.timetablePdf)}`,
-            mimeType: "application/pdf",
-            stream: createReadStream(options.timetablePdf),
-            parentId: folderId,
-          }),
-        ]);
+        try {
+          const [scheduleFileId, timetableFileId] = await Promise.all([
+            uploadFile({
+              name: `${options.grade}_年間スケジュール_${today}_${basename(options.schedulePdf)}`,
+              mimeType: "application/pdf",
+              stream: createReadStream(options.schedulePdf),
+              parentId: folderId,
+            }),
+            uploadFile({
+              name: `${options.grade}_時間割_${today}_${basename(options.timetablePdf)}`,
+              mimeType: "application/pdf",
+              stream: createReadStream(options.timetablePdf),
+              parentId: folderId,
+            }),
+          ]);
 
-        console.log(`  ✅ 年間スケジュールPDF → Drive ID: ${scheduleFileId}`);
-        console.log(`  ✅ 時間割PDF → Drive ID: ${timetableFileId}`);
+          console.log(`  ✅ 年間スケジュールPDF → Drive ID: ${scheduleFileId}`);
+          console.log(`  ✅ 時間割PDF → Drive ID: ${timetableFileId}`);
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          console.warn(`  ⚠️  Driveアップロード失敗（スキップ）: ${message}`);
+        }
       }
+    }
+
+    // スプレッドシートへ書き込み
+    if (!spreadsheetId) {
+      console.log("\n[Sheet] SPREADSHEET_ID が未設定のためスキップします");
+    } else {
+      console.log("\nスプレッドシートへ書き込み中...");
+      const result = await writeSapixScheduleToSheet(spreadsheetId, masterSchedule);
+      console.log(`  ✅ 年間スケジュール → ${result.calendarRows} 行`);
     }
   });
 

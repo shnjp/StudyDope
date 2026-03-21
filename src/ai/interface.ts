@@ -12,6 +12,9 @@ export interface TocPart {
 }
 
 export interface TocAnalysisResult {
+  textbookId: string;
+  subject: string;
+  textbookName: string;
   parts: TocPart[];
 }
 
@@ -112,8 +115,8 @@ export type SapixTimetable = {
 // ---- AIAnalyzer インターフェース ----
 
 export interface AIAnalyzer {
-  /** テキスト目次写真を解析してパート一覧を返す */
-  analyzeToc(image: ImageInput, prompt: string): Promise<TocAnalysisResult>;
+  /** テキスト目次写真を解析してテキストごとのパート一覧を返す（複数テキスト対応） */
+  analyzeToc(images: ImageInput[], prompt: string): Promise<TocAnalysisResult[]>;
 
   /** スケジュールPDFを解析して授業・試験日程を返す */
   analyzeSchedule(image: ImageInput, prompt: string): Promise<ScheduleAnalysisResult>;

@@ -16,45 +16,31 @@ export interface SheetSchema {
 
 export const SHEET_SCHEMAS: SheetSchema[] = [
   {
-    name: "スケジュール・もらったテキスト",
+    name: "年間スケジュール",
     headerRanges: [
       {
-        range: "A1:I1",
-        headers: [
-          "テキストID",
-          "科目",
-          "テキスト名",
-          "授業日",
-          "提出期限",
-          "試験日",
-          "テキスト受領済み",
-          "目次登録済み",
-          "備考",
-        ],
-      },
-      {
-        range: "K1:M1",
-        headers: ["日付", "日程タイプ", "備考"],
+        range: "A1:D1",
+        headers: ["日付", "曜日", "日程タイプ", "備考"],
       },
     ],
   },
   {
-    name: "子供の宿題",
+    name: "もらったテキスト",
     headerRanges: [
       {
         range: "A1:L1",
         headers: [
-          "テキストID",
+          "テキスト番号",
           "科目",
           "テキスト名",
           "パート番号",
           "パート名",
-          "見込み学習時間（分）",
+          "見込み時間（分）",
           "優先度",
           "予定日",
           "ステータス",
           "完了日時",
-          "写真URL（Google Drive）",
+          "写真URL",
           "備考",
         ],
       },
