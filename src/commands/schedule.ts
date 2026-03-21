@@ -2,10 +2,23 @@ import { createReadStream, readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Command } from "commander";
 import { GeminiAnalyzer } from "../ai/gemini.js";
-import type { SapixMasterSchedule, SapixTimetable } from "../ai/interface.js";
+import type { SapixClassTimetable, SapixMasterSchedule, SapixTimetable } from "../ai/interface.js";
 import { uploadFile } from "../functions/drive.js";
 import { readSetting } from "../functions/settings.js";
 import { parseSapixTimetablePdf } from "../sapix/parse-timetable-pdf.js";
+
+const AI_MODELS = ["gemini-3.1-pro-preview", "gemini-3-flash-preview"] as const;
+
+function formatTimetableClasses(classes: SapixClassTimetable[]): string {
+  return classes
+    .map((cls) => {
+      const days = cls.schedule
+        .map((s) => `  ${s.dayOfWeek}曜: ${s.subjects.join(", ")}`)
+        .join("\n");
+      return `[${cls.className}]\n${days}`;
+    })
+    .join("\n");
+}
 
 function readPdfAsBase64(filePath: string): string {
   return readFileSync(filePath).toString("base64");
@@ -121,19 +134,62 @@ const sapixElementaryCommand = new Command("sapix-elementary-school")
 const debugTimetableCommand = new Command("debug-timetable")
   .description("時間割PDFの解析結果を確認する（プロンプト調整用）")
   .requiredOption("--timetable-pdf <path>", "時間割PDFのパス")
-  .action(async (options: { timetablePdf: string }) => {
-    const timetable = await parseSapixTimetablePdf(options.timetablePdf);
-
-    console.log(`${timetable.grade} ${timetable.school}\n`);
-    for (const cls of timetable.classes) {
-      console.log(`[${cls.className}]`);
-      for (const day of cls.schedule) {
-        console.log(`  ${day.dayOfWeek}曜: ${day.subjects.join(", ")}`);
+  .option(
+    "--compare-ai",
+    "AI（gemini-3.1-pro-preview / gemini-3-flash-preview）と座標パーサーを比較する",
+  )
+  .action(async (options: { timetablePdf: string; compareAi?: boolean }) => {
+    if (!options.compareAi) {
+      // 従来の動作
+      const timetable = await parseSapixTimetablePdf(options.timetablePdf);
+      console.log(`${timetable.grade} ${timetable.school}\n`);
+      for (const cls of timetable.classes) {
+        console.log(`[${cls.className}]`);
+        for (const day of cls.schedule) {
+          console.log(`  ${day.dayOfWeek}曜: ${day.subjects.join(", ")}`);
+        }
       }
+      console.log("\n=== JSON ===\n");
+      console.log(JSON.stringify(timetable, null, 2));
+      return;
     }
 
-    console.log("\n=== JSON ===\n");
-    console.log(JSON.stringify(timetable, null, 2));
+    // AI比較モード
+    const pdfInput = {
+      type: "base64" as const,
+      data: readFileSync(options.timetablePdf).toString("base64"),
+      mimeType: "application/pdf",
+    };
+    const analyzer = new GeminiAnalyzer();
+
+    console.log("解析中（座標パーサー + AI 2モデル並列）...\n");
+    const [coordResult, ...aiResults] = await Promise.allSettled([
+      parseSapixTimetablePdf(options.timetablePdf),
+      ...AI_MODELS.map((model) => analyzer.analyzeSapixTimetableWithModel(pdfInput, model)),
+    ]);
+
+    const labels = ["座標パーサー", ...AI_MODELS];
+    const results = [coordResult, ...aiResults];
+
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      console.log(`${"=".repeat(60)}`);
+      console.log(`【${labels[i]}】`);
+      console.log("=".repeat(60));
+      if (r.status === "rejected") {
+        console.log(`❌ エラー: ${r.reason}`);
+      } else {
+        const t = r.value;
+        console.log(`${t.grade} ${t.school}\n`);
+        console.log(formatTimetableClasses(t.classes));
+      }
+      console.log("");
+    }
+
+    const usage = analyzer.getUsage();
+    console.log(
+      `[Gemini使用量] 入力: ${usage.inputTokens.toLocaleString()} tokens / 出力: ${usage.outputTokens.toLocaleString()} tokens / 概算コスト: $${usage.estimatedCostUsd.toFixed(4)}`,
+    );
   });
 
 export const scheduleCommand = new Command("schedule")

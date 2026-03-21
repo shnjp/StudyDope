@@ -18,7 +18,10 @@ function toHalfWidth(str: string): string {
 
 /**
  * SAPIX 時間割 PDF をテキスト座標と罫線情報から解析する。
- * Gemini に頼らず構造的に確実に取得する。
+ *
+ * gemini-3-flash-preview でも正確に読み取れることは確認済みだが、
+ * 決定論的パーサーを実装したのでこちらを使用する。
+ * （AIは temperature=0 でも vision タスクで非決定論的になりうるため）
  */
 export async function parseSapixTimetablePdf(pdfPath: string): Promise<SapixTimetable> {
   const data = new Uint8Array(readFileSync(pdfPath));
@@ -178,9 +181,12 @@ export async function parseSapixTimetablePdf(pdfPath: string): Promise<SapixTime
     }
   }
 
+  const DAY_ORDER = ["月", "火", "水", "木", "金", "土", "日"];
   const classes = [...classMap.entries()].map(([className, days]) => ({
     className,
-    schedule: [...days.entries()].map(([dayOfWeek, subjects]) => ({ dayOfWeek, subjects })),
+    schedule: [...days.entries()]
+      .sort(([a], [b]) => DAY_ORDER.indexOf(a) - DAY_ORDER.indexOf(b))
+      .map(([dayOfWeek, subjects]) => ({ dayOfWeek, subjects })),
   }));
 
   return { school, grade, classes };

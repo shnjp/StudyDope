@@ -167,6 +167,60 @@ Use Japanese for all string values. Date format must be YYYY-MM-DD.`,
     );
   }
 
+  async analyzeSapixTimetableWithModel(
+    timetablePdf: ImageInput,
+    model: string,
+  ): Promise<SapixTimetable> {
+    const gemini = this.genai.getGenerativeModel({
+      model,
+      generationConfig: { responseMimeType: "application/json", temperature: 0 },
+      systemInstruction: `あなたはSAPIX（学習塾）の時間割PDFを解析するAIです。
+このPDFはコンピューター生成のため、テキストは完全に正確です。
+
+【表の構造】
+- 1行目はヘッダー行で、左から順に「月」「火」「水」「木」「金」（またはその一部）の曜日名が並ぶ
+- 左端の列にクラス名（例: 6A, 5B, 4α）が記載されている
+- 太い罫線で囲まれた1つのブロックに複数のクラスが含まれる場合、そのブロック内のクラスは全て同じ時間割を共有している
+- 科目セル（国語A, 国語B, 算数A, 算数B, 理科, 社会 など）は、その科目が行われる曜日の列の下に配置されている
+- 科目が属する曜日は、その科目セルのX座標（横位置）が最も近い曜日ヘッダーの列で決まる
+
+【出力形式】
+以下のJSONスキーマに従って出力してください:
+{
+  "school": string,
+  "grade": string,
+  "classes": [
+    {
+      "className": string,
+      "schedule": [
+        { "dayOfWeek": string, "subjects": string[] }
+      ]
+    }
+  ]
+}
+- school: 校舎名（例: "東麻布校"）
+- grade: 学年（例: "4〜6年生"）
+- className: クラス名は半角英数（例: "5B", "4α"）
+- dayOfWeek: 1文字の曜日（"月" "火" "水" "木" "金"）
+- subjects: 科目名の配列（全角表記、例: ["国語A", "国語B"]）`,
+    });
+
+    const result = await gemini.generateContent({
+      contents: [
+        {
+          role: "user",
+          parts: [imageTopart(timetablePdf), { text: "時間割を全クラス分抽出してください。" }],
+        },
+      ],
+    });
+    const usage = result.response.usageMetadata;
+    if (usage) {
+      this.inputTokens += usage.promptTokenCount ?? 0;
+      this.outputTokens += usage.candidatesTokenCount ?? 0;
+    }
+    return JSON.parse(result.response.text()) as SapixTimetable;
+  }
+
   async analyzeSapixTimetableRaw(images: ImageInput[]): Promise<string> {
     return this.generateText(
       [...images.map(imageTopart), { text: "時間割を読み取ってください。" }],
