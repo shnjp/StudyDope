@@ -22,13 +22,11 @@ export async function writeTextbookParts(
     part.name, // E: パート名
     String(part.estimatedMinutes), // F: 見込み時間（分）
     part.priority, // G: 優先度
-    "", // H: 予定日
-    "未開始", // I: ステータス
-    "", // J: 完了日時
-    "", // K: 写真URL
-    "", // L: 備考
+    "未着手", // H: ステータス
+    "", // I: 完了日時
+    "", // J: 備考
   ]);
 
-  await appendSheet(spreadsheetId, `${SHEET_NAME}!A:L`, rows);
+  await appendSheet(spreadsheetId, `${SHEET_NAME}!A:J`, rows);
   return rows.length;
 }

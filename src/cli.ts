@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { driveCommand } from "./commands/drive.js";
+import { homeworkCommand } from "./commands/homework.js";
 import { scheduleCommand } from "./commands/schedule.js";
 import { spreadsheetCommand } from "./commands/spreadsheet.js";
 import { tocCommand } from "./commands/toc.js";
@@ -13,5 +14,6 @@ program.addCommand(spreadsheetCommand);
 program.addCommand(driveCommand);
 program.addCommand(scheduleCommand);
 program.addCommand(tocCommand);
+program.addCommand(homeworkCommand);
 
 program.parse();
