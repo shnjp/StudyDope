@@ -33,7 +33,7 @@ Discordも AWSも使わず、コマンドラインで全機能を動かせる状
 残ステップに入る前に、スケジュール作成が成立するかを最小構成で検証する。
 
 - [x] CLIでローカルPDFを受け取る（`schedule import sapix-elementary-school --schedule-pdf ... --timetable-pdf ... --class 5B`）
-- [ ] PDFをGoogle DriveのスケジュールPDFフォルダへアップロード
+- [x] PDFをGoogle DriveのスケジュールPDFフォルダへアップロード
 - [x] GeminiにPDFを渡してスケジュール情報を抽出（Dナンバー・授業日・試験日程・時間割）
 - [x] 抽出結果をコンソール出力して確認
 - [ ] 「スケジュール・もらったテキスト」シートへ書き込み・確認

@@ -15,10 +15,14 @@ export const driveCommand = new Command("drive")
   .addCommand(
     new Command("init")
       .description("必要なフォルダを作成して設定シートにIDを書き込む")
-      .action(async () => {
+      .requiredOption(
+        "--root-folder-id <id>",
+        "サブフォルダを作成する親フォルダのID（共有ドライブのフォルダ）",
+      )
+      .action(async (options: { rootFolderId: string }) => {
         const id = requireSpreadsheetId();
         console.log("=== Drive フォルダ初期化 ===");
-        await initDriveFolders(id);
+        await initDriveFolders(id, options.rootFolderId);
       }),
   )
   .addCommand(

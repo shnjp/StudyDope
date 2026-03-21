@@ -1,7 +1,10 @@
-import { readFileSync } from "node:fs";
+import { createReadStream, readFileSync } from "node:fs";
+import { basename } from "node:path";
 import { Command } from "commander";
 import { GeminiAnalyzer } from "../ai/gemini.js";
 import type { SapixMasterSchedule, SapixTimetable } from "../ai/interface.js";
+import { uploadFile } from "../functions/drive.js";
+import { readSetting } from "../functions/settings.js";
 import { parseSapixTimetablePdf } from "../sapix/parse-timetable-pdf.js";
 
 function readPdfAsBase64(filePath: string): string {
@@ -79,6 +82,40 @@ const sapixElementaryCommand = new Command("sapix-elementary-school")
     console.log(
       `[Gemini使用量] 入力: ${usage.inputTokens.toLocaleString()} tokens / 出力: ${usage.outputTokens.toLocaleString()} tokens / 概算コスト: $${usage.estimatedCostUsd.toFixed(4)}`,
     );
+
+    // Google Drive へアップロード
+    const spreadsheetId = process.env.SPREADSHEET_ID;
+    if (!spreadsheetId) {
+      console.log("\n[Drive] SPREADSHEET_ID が未設定のためアップロードをスキップします");
+    } else {
+      const folderId = await readSetting("GDRIVE_SCHEDULE_FOLDER_ID", spreadsheetId);
+      if (!folderId) {
+        console.log(
+          "\n[Drive] GDRIVE_SCHEDULE_FOLDER_ID が未設定のためアップロードをスキップします",
+        );
+      } else {
+        const today = new Date().toISOString().slice(0, 10);
+        console.log("\nDriveへアップロード中...");
+
+        const [scheduleFileId, timetableFileId] = await Promise.all([
+          uploadFile({
+            name: `${options.grade}_年間スケジュール_${today}_${basename(options.schedulePdf)}`,
+            mimeType: "application/pdf",
+            stream: createReadStream(options.schedulePdf),
+            parentId: folderId,
+          }),
+          uploadFile({
+            name: `${options.grade}_時間割_${today}_${basename(options.timetablePdf)}`,
+            mimeType: "application/pdf",
+            stream: createReadStream(options.timetablePdf),
+            parentId: folderId,
+          }),
+        ]);
+
+        console.log(`  ✅ 年間スケジュールPDF → Drive ID: ${scheduleFileId}`);
+        console.log(`  ✅ 時間割PDF → Drive ID: ${timetableFileId}`);
+      }
+    }
   });
 
 const debugTimetableCommand = new Command("debug-timetable")

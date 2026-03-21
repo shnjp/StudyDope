@@ -13,7 +13,7 @@ const FOLDER_KEYS = [
 // init
 // ---------------------------------------------------------------------------
 
-export async function initDriveFolders(spreadsheetId: string): Promise<void> {
+export async function initDriveFolders(spreadsheetId: string, rootFolderId: string): Promise<void> {
   for (const { key, name } of FOLDER_KEYS) {
     const existing = await readSetting(key, spreadsheetId);
     if (existing) {
@@ -21,7 +21,7 @@ export async function initDriveFolders(spreadsheetId: string): Promise<void> {
       continue;
     }
 
-    const folderId = await findOrCreateFolder(name);
+    const folderId = await findOrCreateFolder(name, rootFolderId);
     await writeSetting(key, folderId, spreadsheetId);
     console.log(`  ✅ 「${name}」フォルダ作成 → ID: ${folderId}`);
   }

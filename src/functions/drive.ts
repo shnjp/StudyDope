@@ -20,7 +20,13 @@ export async function findOrCreateFolder(name: string, parentId?: string): Promi
     ...(parentId ? [`'${parentId}' in parents`] : []),
   ].join(" and ");
 
-  const res = await drive.files.list({ q, fields: "files(id)", pageSize: 1 });
+  const res = await drive.files.list({
+    q,
+    fields: "files(id)",
+    pageSize: 1,
+    supportsAllDrives: true,
+    includeItemsFromAllDrives: true,
+  });
   const existing = res.data.files?.[0];
   if (existing?.id) return existing.id;
 
@@ -31,6 +37,7 @@ export async function findOrCreateFolder(name: string, parentId?: string): Promi
       ...(parentId ? { parents: [parentId] } : {}),
     },
     fields: "id",
+    supportsAllDrives: true,
   });
 
   if (!created.data.id) throw new Error(`Failed to create folder: ${name}`);
@@ -58,6 +65,7 @@ export async function uploadFile(params: {
       body: params.stream,
     },
     fields: "id",
+    supportsAllDrives: true,
   });
 
   if (!res.data.id) throw new Error(`Failed to upload file: ${params.name}`);
