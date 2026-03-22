@@ -18,8 +18,13 @@ import {
   getTodayHomework,
 } from "./functions/daily-homework.js";
 import { createSwitchClient } from "./functions/nintendo-switch.js";
-import { getBalance, processRewardForCompletion, usePoints } from "./functions/reward.js";
-import { readSetting } from "./functions/settings.js";
+import {
+  getBalance,
+  grantPoints,
+  processRewardForCompletion,
+  usePoints,
+} from "./functions/reward.js";
+import { invalidateSettingsCache, readAllSettings, readSetting } from "./functions/settings.js";
 
 function requireEnv(key: string): string {
   const value = process.env[key];
@@ -44,7 +49,38 @@ const pointUseCommand = new SlashCommandBuilder()
     option.setName("分数").setDescription("使用するポイント（分数）").setRequired(true),
   );
 
-const commands = [todayTaskCommand, pointCheckCommand, pointUseCommand];
+const pointGrantCommand = new SlashCommandBuilder()
+  .setName("ポイント付与")
+  .setDescription("【親専用】ポイントを手動付与する")
+  .addIntegerOption((option) =>
+    option.setName("ポイント").setDescription("付与するポイント数").setRequired(true),
+  )
+  .addStringOption((option) =>
+    option.setName("理由").setDescription("付与理由").setRequired(false),
+  );
+
+const debugCommandDef = new SlashCommandBuilder()
+  .setName("debug")
+  .setDescription("【親専用】デバッグ情報を表示する")
+  .addStringOption((option) =>
+    option
+      .setName("種類")
+      .setDescription("表示する情報")
+      .setRequired(true)
+      .addChoices(
+        { name: "設定シート", value: "settings" },
+        { name: "環境変数", value: "env" },
+        { name: "キャッシュクリア", value: "cache-clear" },
+      ),
+  );
+
+const commands = [
+  todayTaskCommand,
+  pointCheckCommand,
+  pointUseCommand,
+  pointGrantCommand,
+  debugCommandDef,
+];
 
 // ---- Bot起動 ----
 
@@ -89,11 +125,16 @@ export async function startBot(): Promise<void> {
   client.on(Events.InteractionCreate, async (interaction) => {
     if (!interaction.isChatInputCommand()) return;
 
+    const userId = interaction.user.id;
+
+    // ---- 誰でも使えるコマンド ----
+
     if (interaction.commandName === "今日のタスク") {
       await interaction.deferReply();
       const homework = await getTodayHomework(spreadsheetId);
       const msg = formatProgressMessage(homework);
       await interaction.editReply(msg);
+      return;
     }
 
     if (interaction.commandName === "ポイント確認") {
@@ -102,9 +143,16 @@ export async function startBot(): Promise<void> {
       await interaction.editReply(
         `残高チェック、ドロップするぜ🎤\n今のストック: **${balance}pt**（= Switch ${balance}分分）\n\n使いたいときは「/ポイント使う [分数]」でコールしな👊`,
       );
+      return;
     }
 
+    // ---- 子供専用コマンド（親は使えない） ----
+
     if (interaction.commandName === "ポイント使う") {
+      if (isParent(userId)) {
+        await interaction.reply({ content: "このコマンドは子供専用だよ", ephemeral: true });
+        return;
+      }
       await interaction.deferReply();
       const minutes = interaction.options.getInteger("分数", true);
 
@@ -117,7 +165,6 @@ export async function startBot(): Promise<void> {
         return;
       }
 
-      // Switch の追加プレイ時間を設定
       try {
         const switchClient = createSwitchClient();
         const devices = await switchClient.getDevices();
@@ -137,6 +184,67 @@ export async function startBot(): Promise<void> {
         await interaction.editReply(
           `${minutes}pt使ったぜ！残高: ${result.newBalance}pt\n\n...マジか、今日は師匠の電波が届かなかった😔\nポイントは減ってるから、親に言って手動で解放してもらってくれ`,
         );
+      }
+      return;
+    }
+
+    // ---- 親専用コマンド ----
+
+    if (interaction.commandName === "ポイント付与") {
+      if (!isParent(userId)) {
+        await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
+        return;
+      }
+      await interaction.deferReply();
+      const points = interaction.options.getInteger("ポイント", true);
+      const reason = interaction.options.getString("理由") ?? "手動付与";
+
+      const result = await grantPoints(spreadsheetId, "手動付与", points, reason);
+      await interaction.editReply(
+        `✅ ${points}pt を付与しました\n理由: ${reason}\n残高: ${result.newBalance}pt`,
+      );
+      return;
+    }
+
+    if (interaction.commandName === "debug") {
+      if (!isParent(userId)) {
+        await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
+        return;
+      }
+      const type = interaction.options.getString("種類", true);
+      await interaction.deferReply({ ephemeral: true });
+
+      if (type === "settings") {
+        const settings = await readAllSettings(spreadsheetId);
+        const lines = ["**設定シート**"];
+        for (const [key, value] of settings) {
+          lines.push(`\`${key}\`: ${value || "(未設定)"}`);
+        }
+        await interaction.editReply(lines.join("\n"));
+      } else if (type === "env") {
+        const keys = [
+          "SPREADSHEET_ID",
+          "GEMINI_API_KEY",
+          "DISCORD_BOT_TOKEN",
+          "DISCORD_APP_ID",
+          "DISCORD_GUILD_ID",
+          "NINTENDO_SESSION_TOKEN",
+        ];
+        const lines = ["**環境変数**"];
+        for (const key of keys) {
+          const value = process.env[key];
+          if (!value) {
+            lines.push(`\`${key}\`: ❌ 未設定`);
+          } else if (key.includes("KEY") || key.includes("TOKEN")) {
+            lines.push(`\`${key}\`: ✅ (${value.length}文字)`);
+          } else {
+            lines.push(`\`${key}\`: ✅ ${value}`);
+          }
+        }
+        await interaction.editReply(lines.join("\n"));
+      } else if (type === "cache-clear") {
+        invalidateSettingsCache();
+        await interaction.editReply("✅ 設定キャッシュをクリアしました");
       }
     }
   });
