@@ -1,0 +1,208 @@
+import {
+  Client,
+  Events,
+  GatewayIntentBits,
+  REST,
+  Routes,
+  SlashCommandBuilder,
+  type TextChannel,
+} from "discord.js";
+import {
+  completeTask,
+  findTasksBySubject,
+  formatMorningMessage,
+  formatProgressMessage,
+  getTodayHomework,
+} from "./functions/daily-homework.js";
+import { readSetting } from "./functions/settings.js";
+
+function requireEnv(key: string): string {
+  const value = process.env[key];
+  if (!value) throw new Error(`${key} is not set`);
+  return value;
+}
+
+// ---- スラッシュコマンド定義 ----
+
+const todayTaskCommand = new SlashCommandBuilder()
+  .setName("今日のタスク")
+  .setDescription("今日の宿題一覧と進捗を表示する");
+
+const commands = [todayTaskCommand];
+
+// ---- Bot起動 ----
+
+export async function startBot(): Promise<void> {
+  const token = requireEnv("DISCORD_BOT_TOKEN");
+  const guildId = requireEnv("DISCORD_GUILD_ID");
+  const spreadsheetId = requireEnv("SPREADSHEET_ID");
+
+  const client = new Client({
+    intents: [
+      GatewayIntentBits.Guilds,
+      GatewayIntentBits.GuildMessages,
+      GatewayIntentBits.MessageContent,
+    ],
+  });
+
+  // ---- スラッシュコマンド登録 ----
+  const rest = new REST({ version: "10" }).setToken(token);
+  console.log("スラッシュコマンドを登録中...");
+  await rest.put(Routes.applicationGuildCommands(requireEnv("DISCORD_APP_ID"), guildId), {
+    body: commands.map((c) => c.toJSON()),
+  });
+  console.log("スラッシュコマンド登録完了");
+
+  // ---- イベントハンドラ ----
+
+  client.once(Events.ClientReady, (c) => {
+    console.log(`✅ Bot起動完了: ${c.user.tag}`);
+    scheduleMorningNotification(client, spreadsheetId);
+  });
+
+  // スラッシュコマンド
+  client.on(Events.InteractionCreate, async (interaction) => {
+    if (!interaction.isChatInputCommand()) return;
+
+    if (interaction.commandName === "今日のタスク") {
+      await interaction.deferReply();
+      const homework = await getTodayHomework(spreadsheetId);
+      const message = formatProgressMessage(homework);
+      await interaction.editReply(message);
+    }
+  });
+
+  // メッセージ受信（写真+テキストによる完了報告）
+  client.on(Events.MessageCreate, async (message) => {
+    if (message.author.bot) return;
+
+    // 写真が添付されているメッセージのみ処理
+    const hasImage = message.attachments.some((a) => a.contentType?.startsWith("image/"));
+    if (!hasImage) return;
+
+    const text = message.content.trim();
+    const homework = await getTodayHomework(spreadsheetId);
+    const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+    const remaining = allTasks.filter((t) => t.status !== "完了");
+
+    if (remaining.length === 0) {
+      await message.reply("写真受け取ったぜ📸 でも今日のミッションはもう全部クリア済みだ👊");
+      return;
+    }
+
+    // テキストなし → 科目を聞く
+    if (!text) {
+      await message.reply(
+        "写真受け取ったぜ📸\nでもどの科目の写真か教えてくれ👇\n例: 「算数おわった」「理科デイリーステップやった」",
+      );
+      return;
+    }
+
+    // テキストから科目を特定
+    const subjects = ["算数", "国語", "理科", "社会"];
+    const matchedSubject = subjects.find((s) => text.includes(s));
+
+    if (!matchedSubject) {
+      // 科目が特定できない
+      const remainingList = remaining.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
+      await message.reply(
+        `写真受け取ったぜ📸\nどの科目の写真か教えてくれ👇\n今日残ってるのはこれだぜ:\n\n${remainingList}`,
+      );
+      return;
+    }
+
+    // 科目の未完了タスクを取得
+    const tasksToComplete = findTasksBySubject(homework, matchedSubject);
+    if (tasksToComplete.length === 0) {
+      await message.reply(`写真受け取ったぜ📸 ${matchedSubject}はもう全部クリア済みだぜ👊`);
+      return;
+    }
+
+    // 特定のパート名が含まれているか確認
+    const specificTask = tasksToComplete.find((t) => text.includes(t.partName));
+    const toComplete = specificTask ? [specificTask] : tasksToComplete;
+
+    // 完了処理
+    for (const task of toComplete) {
+      await completeTask(spreadsheetId, task.rowIndex);
+    }
+
+    // 完了後の進捗を再取得
+    const updatedHomework = await getTodayHomework(spreadsheetId);
+    const mustDone = updatedHomework.must.filter((t) => t.status === "完了").length;
+    const mustTotal = updatedHomework.must.length;
+    const bar =
+      "█".repeat(Math.round((mustDone / Math.max(mustTotal, 1)) * 10)) +
+      "░".repeat(10 - Math.round((mustDone / Math.max(mustTotal, 1)) * 10));
+
+    const lines: string[] = ["写真受け取ったぜ📸"];
+
+    if (toComplete.length === 1) {
+      lines.push(`${matchedSubject} ${toComplete[0].partName} ── CONFIRMED！💪`);
+    } else {
+      lines.push("");
+      lines.push(`${matchedSubject}の以下をクリアにしたぜ💪`);
+      for (const t of toComplete) {
+        lines.push(`  ✅ ${t.partName}`);
+      }
+    }
+
+    lines.push("");
+    lines.push(`マスト進捗: ${bar} ${mustDone}/${mustTotal} 完了`);
+
+    if (mustDone === mustTotal && mustTotal > 0) {
+      lines.push("");
+      lines.push("YO YO YO！！マスト全部落とした、パーフェクトだ！！🎉🔥🎤");
+      lines.push("師匠、今日のリリック全部受け取ったぜ...熱い...");
+    } else {
+      lines.push("");
+      lines.push("いいペースだ、その調子で行け🔥");
+    }
+
+    await message.reply(lines.join("\n"));
+  });
+
+  await client.login(token);
+}
+
+// ---- 朝の自動通知 ----
+
+function scheduleMorningNotification(client: Client, spreadsheetId: string): void {
+  const checkAndNotify = async () => {
+    const now = new Date();
+    const hour = now.getHours();
+    const minute = now.getMinutes();
+
+    // 設定シートから通知時刻を取得（デフォルト7時）
+    let targetHour = 7;
+    try {
+      const setting = await readSetting("MORNING_NOTIFY_HOUR", spreadsheetId);
+      if (setting) targetHour = Number.parseInt(setting, 10);
+    } catch {
+      // 読み取り失敗時はデフォルト
+    }
+
+    if (hour === targetHour && minute === 0) {
+      try {
+        const channelId = await readSetting("DISCORD_CHILD_CHANNEL_ID", spreadsheetId);
+        if (!channelId) {
+          console.warn("DISCORD_CHILD_CHANNEL_ID が未設定です");
+          return;
+        }
+        const channel = await client.channels.fetch(channelId);
+        if (!channel?.isTextBased()) return;
+
+        const homework = await getTodayHomework(spreadsheetId);
+        const message = formatMorningMessage(homework);
+        await (channel as TextChannel).send(message);
+        console.log(`朝の通知を送信しました (${now.toISOString()})`);
+      } catch (err) {
+        console.error("朝の通知送信エラー:", err);
+      }
+    }
+  };
+
+  // 1分ごとにチェック
+  setInterval(checkAndNotify, 60_000);
+  console.log("朝の通知スケジューラーを起動しました");
+}
