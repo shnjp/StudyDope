@@ -5,8 +5,9 @@
   "description": "Discord Bot for kids' homework management",
   "type": "module",
   "scripts": {
-    "test": "vp test run",
-    "test:watch": "vp test",
+    "test": "vp test run --project unit",
+    "test:watch": "vp test --project unit",
+    "test:ai": "vp test run --project ai",
     "typecheck": "tsc --noEmit",
     "cli": "node --import tsx/esm src/cli.ts",
     "prepare": "vp config"

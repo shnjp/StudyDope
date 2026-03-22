@@ -6,8 +6,25 @@ export default defineConfig({
   },
   lint: { options: { typeAware: true, typeCheck: true } },
   test: {
-    globals: true,
-    environment: "node",
-    include: ["src/**/*.test.ts"],
+    projects: [
+      {
+        test: {
+          name: "unit",
+          globals: true,
+          environment: "node",
+          include: ["src/**/*.test.ts"],
+          exclude: ["src/**/*.ai.test.ts"],
+        },
+      },
+      {
+        test: {
+          name: "ai",
+          globals: true,
+          environment: "node",
+          include: ["src/**/*.ai.test.ts"],
+          testTimeout: 60_000,
+        },
+      },
+    ],
   },
 });
