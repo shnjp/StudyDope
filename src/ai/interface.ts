@@ -112,6 +112,23 @@ export type SapixTimetable = {
   classes: SapixClassTimetable[];
 };
 
+// ---- 宿題完了報告の自然文解析 ----
+
+export interface HomeworkReportParsed {
+  /** マッチしたタスクのパート名（タスクリストの中から選ばれる） */
+  matchedTasks: string[];
+  /** 特定できた科目名（null = 不明） */
+  subject: string | null;
+  /** 判定が曖昧で聞き返しが必要 */
+  unclear: boolean;
+}
+
+// ---- キャラクター応答生成 ----
+
+export interface CharacterResponse {
+  message: string;
+}
+
 // ---- AIAnalyzer インターフェース ----
 
 export interface AIAnalyzer {
@@ -129,6 +146,12 @@ export interface AIAnalyzer {
 
   /** 自然文から訂正内容を解析する */
   parseCorrectionIntent(text: string): Promise<CorrectionIntent>;
+
+  /** 子供の自然文メッセージから完了報告を解析する */
+  parseHomeworkReport(text: string, remainingTasks: string[]): Promise<HomeworkReportParsed>;
+
+  /** ドープ師匠のキャラクターで応答メッセージを生成する */
+  generateCharacterResponse(context: string): Promise<CharacterResponse>;
 
   /** SAPIXの年間スケジュールPDFを解析して日付×Dナンバー・テスト・特別講習を返す */
   analyzeSapixMasterSchedule(schedulePdf: ImageInput, prompt: string): Promise<SapixMasterSchedule>;

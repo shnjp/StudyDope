@@ -1,8 +1,10 @@
 import { GoogleGenerativeAI, type Part } from "@google/generative-ai";
 import type {
   AIAnalyzer,
+  CharacterResponse,
   CorrectionIntent,
   HomeworkAnalysisResult,
+  HomeworkReportParsed,
   ImageInput,
   OperationIntent,
   SapixMasterSchedule,
@@ -192,6 +194,47 @@ Return JSON matching one of these schemas:
       `You are an AI that parses Japanese natural language into a task correction.
 Return JSON matching this schema:
 { "taskNumber": number, "newMinutes": number }`,
+    );
+  }
+
+  async parseHomeworkReport(text: string, remainingTasks: string[]): Promise<HomeworkReportParsed> {
+    const taskList = remainingTasks.map((t) => `- ${t}`).join("\n");
+    return this.generateJson<HomeworkReportParsed>(
+      [{ text: `子供のメッセージ: 「${text}」\n\n今日の未完了タスク:\n${taskList}` }],
+      `You are an AI that parses a Japanese child's homework completion report.
+The child sends a message saying they finished some homework. Match it to the task list.
+
+Return JSON:
+{ "matchedTasks": string[], "subject": string | null, "unclear": boolean }
+
+Rules:
+- matchedTasks: task names from the provided list that the child claims to have finished. Use EXACT strings from the list.
+- subject: the subject name if identifiable (算数/国語/理科/社会), null if unclear
+- unclear: true ONLY if you cannot determine any subject or task at all
+
+Examples:
+- "さんすうおわった" → match ALL 算数 tasks, subject="算数"
+- "算数の総合問題やった" → match only 総合問題 tasks in 算数
+- "理科と社会やった" → match ALL 理科 and 社会 tasks
+- "デイリーステップだけ" → match all tasks named デイリーステップ across subjects
+- "おわった" (no subject hint) → unclear=true
+- "全部やった" → match ALL remaining tasks
+
+Handle: hiragana (さんすう=算数), casual speech, abbreviations, multiple subjects in one message.`,
+    );
+  }
+
+  async generateCharacterResponse(context: string): Promise<CharacterResponse> {
+    return this.generateJson<CharacterResponse>(
+      [{ text: context }],
+      `You are "ドープ師匠" — a rapper character Discord bot that motivates a child to do homework.
+Your style: hip-hop slang, rhyming, energetic, supportive but firm. Mix Japanese with English words.
+Use emoji sparingly but effectively (🎤🔥💪📸👊🎉).
+
+Generate a short response message (1-3 lines) based on the context provided.
+Return JSON: { "message": string }
+
+Keep it varied — don't repeat the same phrases. Be creative with your encouragement.`,
     );
   }
 

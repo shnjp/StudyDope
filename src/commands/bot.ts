@@ -5,8 +5,8 @@ import { GeminiAnalyzer } from "../ai/gemini.js";
 import type { ImageInput } from "../ai/interface.js";
 import { startBot } from "../bot.js";
 import {
+  type HomeworkTask,
   completeTask,
-  findTasksBySubject,
   formatMorningMessage,
   formatProgressMessage,
   getTodayHomework,
@@ -107,49 +107,130 @@ const previewCommand = new Command("preview")
   )
   .addCommand(
     new Command("report")
-      .description("写真完了報告をシミュレート")
-      .requiredOption("--subject <subject>", "科目名（例: 算数）")
-      .option("--image <path>", "宿題写真のパス（AI解析を実行）")
+      .description("写真完了報告をシミュレート（自然文理解テスト）")
+      .requiredOption("--message <text>", "子供のメッセージ（例: 「さんすうおわった」）")
+      .option("--subject <subject>", "科目名フォールバック（AI解析失敗時）")
+      .option("--image <path>", "宿題写真のパス（AI画像解析を実行）")
       .option("--dry-run", "シートへの書き込みをスキップ")
-      .action(async (options: { subject: string; image?: string; dryRun?: boolean }) => {
-        const spreadsheetId = process.env.SPREADSHEET_ID;
-        if (!spreadsheetId) {
-          console.error("SPREADSHEET_ID が未設定です");
-          process.exit(1);
-        }
-        const homework = await getTodayHomework(spreadsheetId);
-        const subjectTasks = findTasksBySubject(homework, options.subject);
+      .action(
+        async (options: {
+          message: string;
+          subject?: string;
+          image?: string;
+          dryRun?: boolean;
+        }) => {
+          const spreadsheetId = process.env.SPREADSHEET_ID;
+          if (!spreadsheetId) {
+            console.error("SPREADSHEET_ID が未設定です");
+            process.exit(1);
+          }
+          const homework = await getTodayHomework(spreadsheetId);
+          const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+          const remaining = allTasks.filter((t) => t.status !== "完了");
 
-        if (subjectTasks.length === 0) {
-          console.log(`写真受け取ったぜ📸 ${options.subject}はもう全部クリア済みだぜ👊`);
-          return;
-        }
-
-        // AI解析モード
-        if (options.image) {
-          console.log("写真受け取ったぜ📸 チェック中...\n");
-          const image = readImageAsBase64(options.image);
-          const taskListForPrompt = subjectTasks.map((t) => `- ${t.partName}`).join("\n");
+          if (remaining.length === 0) {
+            console.log("今日のミッションはもう全部クリア済みだ👊");
+            return;
+          }
 
           const analyzer = new GeminiAnalyzer();
-          const analysis = await analyzer.analyzeHomework(
-            [image],
-            `この写真は${options.subject}の宿題です。\n\n今日の${options.subject}の未完了タスク:\n${taskListForPrompt}\n\n写真に写っているタスクを判定してください。`,
+
+          // ---- Step 1: 自然文理解 ----
+          const remainingNames = remaining.map((t) => `${t.subject}: ${t.partName}`);
+          console.log(`メッセージ: 「${options.message}」\n`);
+
+          const parsed = await analyzer.parseHomeworkReport(options.message, remainingNames);
+          console.log("[Step 1: 自然文解析]");
+          console.log(`  科目: ${parsed.subject ?? "(不明)"}`);
+          console.log(`  unclear: ${parsed.unclear}`);
+          console.log(`  matchedTasks: ${parsed.matchedTasks.join(", ") || "(なし)"}`);
+
+          if (parsed.unclear) {
+            const remainingList = remaining
+              .map((t) => `  ⬜ ${t.subject} ${t.partName}`)
+              .join("\n");
+            console.log(`\nどの科目の写真か教えてくれ👇\n${remainingList}`);
+            return;
+          }
+
+          // マッチしたタスクを収集
+          const matchedIds = new Set<number>();
+          let candidates = parsed.matchedTasks
+            .map((name) =>
+              remaining.find(
+                (t) =>
+                  !matchedIds.has(t.rowIndex) &&
+                  (t.partName === name ||
+                    `${t.subject}: ${t.partName}` === name ||
+                    name.endsWith(t.partName)),
+              ),
+            )
+            .filter((t): t is NonNullable<typeof t> => {
+              if (!t) return false;
+              matchedIds.add(t.rowIndex);
+              return true;
+            });
+
+          // fallback: 科目で一括
+          if (candidates.length === 0 && (parsed.subject ?? options.subject)) {
+            const subj = parsed.subject ?? options.subject ?? "";
+            candidates = remaining.filter((t) => t.subject === subj);
+          }
+
+          if (candidates.length === 0) {
+            console.log("\nタスクを特定できませんでした");
+            return;
+          }
+
+          console.log(
+            `\n  テキストから特定: ${candidates.map((t) => `${t.subject} ${t.partName}`).join(", ")}`,
           );
 
-          console.log("[AI解析結果]");
-          if (analysis.tasks.length === 0) {
-            console.log("  タスクを特定できませんでした");
+          // ---- Step 2: 画像AI解析（写真があれば） ----
+          let toComplete: HomeworkTask[];
+          if (options.image) {
+            console.log("\n[Step 2: 画像AI解析]");
+            const image = readImageAsBase64(options.image);
+            const taskListForPrompt = candidates.map((t) => `- ${t.partName}`).join("\n");
+
+            const analysis = await analyzer.analyzeHomework(
+              [image],
+              `この写真は子供の宿題です。\n\n以下のタスクが完了しているか、写真を見て判定してください:\n${taskListForPrompt}\n\ncompletedはタスクが実際に取り組まれている証拠が写真に写っている場合のみtrueにしてください。`,
+            );
+
+            for (const t of analysis.tasks) {
+              const marks = [
+                t.completed ? "✅ 完了" : "❌ 未確認",
+                t.hasErrorMark ? "❌マークあり" : null,
+                t.suspectedCopying ? "⚠️丸写し疑惑" : null,
+              ]
+                .filter(Boolean)
+                .join(", ");
+              console.log(`  ${t.partName}: ${marks}`);
+            }
+
+            // AIが completed: true と判定したタスクだけ残す
+            const verified = analysis.tasks
+              .filter((t) => t.completed)
+              .map((t) => candidates.find((c) => c.partName === t.partName))
+              .filter((t): t is NonNullable<typeof t> => t != null);
+
+            toComplete = verified.length > 0 ? verified : candidates;
+            if (verified.length === 0) {
+              console.log("  → AI検証でタスク確認できず、テキスト特定分をフォールバック使用");
+            }
+          } else {
+            console.log("\n[Step 2: 画像なし — テキスト特定のみで判定]");
+            toComplete = candidates;
           }
-          for (const t of analysis.tasks) {
-            const marks = [
-              t.completed ? "完了" : "未完了",
-              t.hasErrorMark ? "❌あり" : null,
-              t.suspectedCopying ? "⚠️丸写し疑惑" : null,
-            ]
-              .filter(Boolean)
-              .join(", ");
-            console.log(`  ${t.partName}: ${marks}`);
+
+          // ---- Step 3: 完了処理 ----
+          console.log("\n[Step 3: 完了処理]");
+          for (const t of toComplete) {
+            console.log(`  ✅ ${t.subject} ${t.partName}`);
+            if (!options.dryRun) {
+              await completeTask(spreadsheetId, t);
+            }
           }
 
           const usage = analyzer.getUsage();
@@ -157,52 +238,22 @@ const previewCommand = new Command("preview")
             `\n[Gemini使用量] 入力: ${usage.inputTokens.toLocaleString()} tokens / 出力: ${usage.outputTokens.toLocaleString()} tokens / 概算コスト: $${usage.estimatedCostUsd.toFixed(4)}`,
           );
 
-          // マッチしたタスクを完了に
-          const toComplete = analysis.tasks
-            .filter((t) => t.completed)
-            .map((t) => subjectTasks.find((st) => st.partName === t.partName))
-            .filter((t): t is NonNullable<typeof t> => t != null);
+          // 進捗計算
+          const completedRowIds = new Set(toComplete.map((t) => t.rowIndex));
+          const mustDone = homework.must.filter(
+            (t) => t.status === "完了" || completedRowIds.has(t.rowIndex),
+          ).length;
+          const mustTotal = homework.must.length;
+          const bar =
+            "█".repeat(Math.round((mustDone / Math.max(mustTotal, 1)) * 10)) +
+            "░".repeat(10 - Math.round((mustDone / Math.max(mustTotal, 1)) * 10));
+          console.log(`\nマスト進捗: ${bar} ${mustDone}/${mustTotal} 完了`);
 
-          if (toComplete.length > 0) {
-            console.log(`\n${options.subject}の以下をクリアにしたぜ💪`);
-            for (const t of toComplete) {
-              console.log(`  ✅ ${t.partName}`);
-              if (!options.dryRun) {
-                await completeTask(spreadsheetId, t);
-              }
-            }
+          if (options.dryRun) {
+            console.log("\n[dry-run] シートへの書き込みをスキップしました");
           }
-        } else {
-          // AI解析なし（従来の科目一括完了）
-          console.log("写真受け取ったぜ📸");
-          console.log(`\n${options.subject}の以下をクリアにしたぜ💪`);
-          for (const t of subjectTasks) {
-            console.log(`  ✅ ${t.partName}`);
-            if (!options.dryRun) {
-              await completeTask(spreadsheetId, t);
-            }
-          }
-        }
-
-        // 進捗計算
-        const completedRowIds = new Set(subjectTasks.map((t) => t.rowIndex));
-        const mustDone = homework.must.filter(
-          (t) => t.status === "完了" || completedRowIds.has(t.rowIndex),
-        ).length;
-        const mustTotal = homework.must.length;
-        const bar =
-          "█".repeat(Math.round((mustDone / Math.max(mustTotal, 1)) * 10)) +
-          "░".repeat(10 - Math.round((mustDone / Math.max(mustTotal, 1)) * 10));
-        console.log(`\nマスト進捗: ${bar} ${mustDone}/${mustTotal} 完了`);
-
-        if (mustDone === mustTotal && mustTotal > 0) {
-          console.log("\nYO YO YO！！マスト全部落とした、パーフェクトだ！！🎉🔥🎤");
-        }
-
-        if (options.dryRun) {
-          console.log("\n[dry-run] シートへの書き込みをスキップしました");
-        }
-      }),
+        },
+      ),
   );
 
 const switchCommand = new Command("switch")
