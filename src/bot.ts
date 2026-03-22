@@ -17,6 +17,8 @@ import {
   formatProgressMessage,
   getTodayHomework,
 } from "./functions/daily-homework.js";
+import { createSwitchClient } from "./functions/nintendo-switch.js";
+import { getBalance, processRewardForCompletion, usePoints } from "./functions/reward.js";
 import { readSetting } from "./functions/settings.js";
 
 function requireEnv(key: string): string {
@@ -31,7 +33,18 @@ const todayTaskCommand = new SlashCommandBuilder()
   .setName("今日のタスク")
   .setDescription("今日の宿題一覧と進捗を表示する");
 
-const commands = [todayTaskCommand];
+const pointCheckCommand = new SlashCommandBuilder()
+  .setName("ポイント確認")
+  .setDescription("褒美ポイントの残高を確認する");
+
+const pointUseCommand = new SlashCommandBuilder()
+  .setName("ポイント使う")
+  .setDescription("ポイントを使ってSwitchの時間を延長する")
+  .addIntegerOption((option) =>
+    option.setName("分数").setDescription("使用するポイント（分数）").setRequired(true),
+  );
+
+const commands = [todayTaskCommand, pointCheckCommand, pointUseCommand];
 
 // ---- Bot起動 ----
 
@@ -79,8 +92,52 @@ export async function startBot(): Promise<void> {
     if (interaction.commandName === "今日のタスク") {
       await interaction.deferReply();
       const homework = await getTodayHomework(spreadsheetId);
-      const message = formatProgressMessage(homework);
-      await interaction.editReply(message);
+      const msg = formatProgressMessage(homework);
+      await interaction.editReply(msg);
+    }
+
+    if (interaction.commandName === "ポイント確認") {
+      await interaction.deferReply();
+      const balance = await getBalance(spreadsheetId);
+      await interaction.editReply(
+        `残高チェック、ドロップするぜ🎤\n今のストック: **${balance}pt**（= Switch ${balance}分分）\n\n使いたいときは「/ポイント使う [分数]」でコールしな👊`,
+      );
+    }
+
+    if (interaction.commandName === "ポイント使う") {
+      await interaction.deferReply();
+      const minutes = interaction.options.getInteger("分数", true);
+
+      const result = await usePoints(spreadsheetId, minutes);
+      if (!result) {
+        const balance = await getBalance(spreadsheetId);
+        await interaction.editReply(
+          `残高不足だぜ😔 今のストック: ${balance}pt\n${minutes}pt使おうとしたけど足りねえ...もっと稼いでこい💪`,
+        );
+        return;
+      }
+
+      // Switch の追加プレイ時間を設定
+      try {
+        const switchClient = createSwitchClient();
+        const devices = await switchClient.getDevices();
+        if (devices.length === 0) {
+          await interaction.editReply(
+            `${minutes}pt使ったぜ！残高: ${result.newBalance}pt\n\n...だがSwitchが見つからなかった😔 ポイントは減ってるから、親に言って手動で解放してもらってくれ`,
+          );
+          return;
+        }
+        await switchClient.addExtraPlayingTime(devices[0].deviceId, minutes);
+        await interaction.editReply(
+          `YO！スイッチ解放完了！${minutes}分間フルでエンジョイしな🎮🔥\n残高: ${result.newBalance}pt、また稼いでこいよ💪`,
+        );
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.error("Switch制御エラー:", errMsg);
+        await interaction.editReply(
+          `${minutes}pt使ったぜ！残高: ${result.newBalance}pt\n\n...マジか、今日は師匠の電波が届かなかった😔\nポイントは減ってるから、親に言って手動で解放してもらってくれ`,
+        );
+      }
     }
   });
 
@@ -218,13 +275,48 @@ export async function startBot(): Promise<void> {
     lines.push("");
     lines.push(`マスト進捗: ${bar} ${mustDone}/${mustTotal} 完了`);
 
-    if (mustDone === mustTotal && mustTotal > 0) {
+    // ポイント付与
+    const allMustCompleted = mustDone === mustTotal && mustTotal > 0;
+    const rewards: { points: number; type: string; newBalance: number }[] = [];
+
+    // 個別タスクのポイント（normal/bonus）
+    for (const task of toComplete) {
+      if (task.priority === "normal" || task.priority === "bonus") {
+        const reward = await processRewardForCompletion(
+          spreadsheetId,
+          task.priority,
+          false,
+          task.subject,
+          task.partName,
+        );
+        if (reward) rewards.push(reward);
+      }
+    }
+
+    // マスト全完了ボーナス
+    if (allMustCompleted) {
+      const reward = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
+      if (reward) rewards.push(reward);
+    }
+
+    if (allMustCompleted) {
       lines.push("");
       lines.push("YO YO YO！！マスト全部落とした、パーフェクトだ！！🎉🔥🎤");
       lines.push("師匠、今日のリリック全部受け取ったぜ...熱い...");
     } else {
       lines.push("");
       lines.push("いいペースだ、その調子で行け🔥");
+    }
+
+    if (rewards.length > 0) {
+      const lastBalance = rewards[rewards.length - 1].newBalance;
+      const totalPoints = rewards.reduce((s, r) => s + r.points, 0);
+      lines.push("");
+      lines.push(`⭐ +${totalPoints}pt ゲット！`);
+      for (const r of rewards) {
+        lines.push(`  ・${r.type} +${r.points}pt`);
+      }
+      lines.push(`残高: ${lastBalance}pt`);
     }
 
     await message.channel.send(lines.join("\n"));
