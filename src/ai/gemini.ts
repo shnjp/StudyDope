@@ -157,9 +157,19 @@ Return JSON matching this schema:
     const parts: Part[] = [...images.map(imageTopart), { text: prompt }];
     return this.generateJson<HomeworkAnalysisResult>(
       parts,
-      `You are an AI that analyzes homework photos.
+      `You are an AI that analyzes photos of completed homework for a Japanese cram school (SAPIX).
+The user prompt contains today's task list. Match the photo content to the most likely task(s).
+
 Return JSON matching this schema:
-{ "tasks": [{ "partName": string, "completed": boolean, "hasErrorMark": boolean, "suspectedCopying": boolean }] }`,
+{ "tasks": [{ "partName": string, "completed": boolean, "hasErrorMark": boolean, "suspectedCopying": boolean }] }
+
+Rules:
+- partName: MUST be one of the task names provided in the prompt. Use the exact string.
+- completed: true if the work appears to be done (writing visible, problems attempted)
+- hasErrorMark: true if ❌ or △ marks are visible (incorrect answers the child needs to review)
+- suspectedCopying: true if the handwriting looks unnaturally neat/perfect or answers appear copied verbatim from an answer key with no work shown
+
+Only include tasks that are clearly visible in the photo. If the photo is unclear or doesn't match any task, return an empty tasks array.`,
     );
   }
 

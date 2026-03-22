@@ -7,7 +7,10 @@ import {
   SlashCommandBuilder,
   type TextChannel,
 } from "discord.js";
+import { GeminiAnalyzer } from "./ai/gemini.js";
+import type { ImageInput } from "./ai/interface.js";
 import {
+  type HomeworkTask,
   completeTask,
   findTasksBySubject,
   formatMorningMessage,
@@ -93,8 +96,10 @@ export async function startBot(): Promise<void> {
     }
 
     // 子供からのメッセージ → 写真+テキストによる完了報告
-    const hasImage = message.attachments.some((a) => a.contentType?.startsWith("image/"));
-    if (!hasImage) return;
+    const imageAttachments = [...message.attachments.values()].filter((a) =>
+      a.contentType?.startsWith("image/"),
+    );
+    if (imageAttachments.length === 0) return;
 
     const text = message.content.trim();
     const homework = await getTodayHomework(spreadsheetId);
@@ -119,7 +124,6 @@ export async function startBot(): Promise<void> {
     const matchedSubject = subjects.find((s) => text.includes(s));
 
     if (!matchedSubject) {
-      // 科目が特定できない
       const remainingList = remaining.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
       await message.reply(
         `写真受け取ったぜ📸\nどの科目の写真か教えてくれ👇\n今日残ってるのはこれだぜ:\n\n${remainingList}`,
@@ -127,23 +131,63 @@ export async function startBot(): Promise<void> {
       return;
     }
 
-    // 科目の未完了タスクを取得
-    const tasksToComplete = findTasksBySubject(homework, matchedSubject);
-    if (tasksToComplete.length === 0) {
+    const subjectTasks = findTasksBySubject(homework, matchedSubject);
+    if (subjectTasks.length === 0) {
       await message.reply(`写真受け取ったぜ📸 ${matchedSubject}はもう全部クリア済みだぜ👊`);
       return;
     }
 
-    // 特定のパート名が含まれているか確認
-    const specificTask = tasksToComplete.find((t) => text.includes(t.partName));
-    const toComplete = specificTask ? [specificTask] : tasksToComplete;
+    await message.reply("写真受け取ったぜ📸 チェック中...");
+
+    // 写真をAIで解析
+    const images: ImageInput[] = imageAttachments.map((a) => ({
+      type: "url" as const,
+      url: a.url,
+    }));
+
+    const taskListForPrompt = subjectTasks.map((t) => `- ${t.partName}`).join("\n");
+
+    const analyzer = new GeminiAnalyzer();
+    const analysis = await analyzer.analyzeHomework(
+      images,
+      `この写真は${matchedSubject}の宿題です。子供のメッセージ: 「${text}」\n\n今日の${matchedSubject}の未完了タスク:\n${taskListForPrompt}\n\n写真に写っているタスクを判定してください。`,
+    );
+
+    // AI判定結果からタスクをマッチング
+    const toComplete: HomeworkTask[] = [];
+    const errorTasks: string[] = [];
+    let hasCopyingSuspicion = false;
+
+    for (const aiTask of analysis.tasks) {
+      const matched = subjectTasks.find((t) => t.partName === aiTask.partName);
+      if (matched && aiTask.completed) {
+        toComplete.push(matched);
+        if (aiTask.hasErrorMark) {
+          errorTasks.push(matched.partName);
+        }
+        if (aiTask.suspectedCopying) {
+          hasCopyingSuspicion = true;
+        }
+      }
+    }
+
+    // AIがタスクを特定できなかった場合、テキストのヒントで fallback
+    if (toComplete.length === 0) {
+      const specificTask = subjectTasks.find((t) => text.includes(t.partName));
+      if (specificTask) {
+        toComplete.push(specificTask);
+      } else {
+        // 科目全体を完了にする
+        toComplete.push(...subjectTasks);
+      }
+    }
 
     // 完了処理
     for (const task of toComplete) {
       await completeTask(spreadsheetId, task);
     }
 
-    // 完了後の進捗を再取得
+    // 完了後の進捗
     const updatedHomework = await getTodayHomework(spreadsheetId);
     const mustDone = updatedHomework.must.filter((t) => t.status === "完了").length;
     const mustTotal = updatedHomework.must.length;
@@ -151,16 +195,24 @@ export async function startBot(): Promise<void> {
       "█".repeat(Math.round((mustDone / Math.max(mustTotal, 1)) * 10)) +
       "░".repeat(10 - Math.round((mustDone / Math.max(mustTotal, 1)) * 10));
 
-    const lines: string[] = ["写真受け取ったぜ📸"];
+    const lines: string[] = [];
 
     if (toComplete.length === 1) {
       lines.push(`${matchedSubject} ${toComplete[0].partName} ── CONFIRMED！💪`);
     } else {
-      lines.push("");
       lines.push(`${matchedSubject}の以下をクリアにしたぜ💪`);
       for (const t of toComplete) {
         lines.push(`  ✅ ${t.partName}`);
       }
+    }
+
+    if (errorTasks.length > 0) {
+      lines.push("");
+      lines.push(`❌が見つかったぜ。弱点はビートに刻んで記録した🔥`);
+      for (const name of errorTasks) {
+        lines.push(`  ・${name}`);
+      }
+      lines.push("あとでリベンジしてやれ！");
     }
 
     lines.push("");
@@ -175,7 +227,19 @@ export async function startBot(): Promise<void> {
       lines.push("いいペースだ、その調子で行け🔥");
     }
 
-    await message.reply(lines.join("\n"));
+    await message.channel.send(lines.join("\n"));
+
+    // 丸写し疑惑 → 親にDM（子供には見せない）
+    if (hasCopyingSuspicion && parentUserId) {
+      try {
+        const parentUser = await client.users.fetch(parentUserId);
+        await parentUser.send(
+          `⚠️ 丸写し疑惑の報告\n\n${matchedSubject}の宿題写真で、丸写しの可能性が検出されました。\n対象: ${toComplete.map((t) => t.partName).join(", ")}\n\n確認をお願いします。`,
+        );
+      } catch (err) {
+        console.error("親へのDM送信エラー:", err);
+      }
+    }
   });
 
   await client.login(token);
