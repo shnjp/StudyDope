@@ -69,7 +69,7 @@ export async function startBot(): Promise<void> {
     console.log(`✅ Bot起動完了: ${c.user.tag}`);
     if (parentUserId) console.log(`  親ユーザーID: ${parentUserId}`);
     if (childChannelId) console.log(`  子供チャンネルID: ${childChannelId}`);
-    scheduleMorningNotification(client, spreadsheetId, childChannelId);
+    scheduleNotifications(client, spreadsheetId, childChannelId);
   });
 
   // スラッシュコマンド
@@ -245,47 +245,89 @@ export async function startBot(): Promise<void> {
   await client.login(token);
 }
 
-// ---- 朝の自動通知 ----
+// ---- 定期通知スケジューラー ----
 
-function scheduleMorningNotification(
+function scheduleNotifications(
   client: Client,
   spreadsheetId: string,
   channelId: string | undefined,
 ): void {
   if (!channelId) {
-    console.warn("DISCORD_CHILD_CHANNEL_ID が未設定のため朝の通知をスキップします");
+    console.warn("DISCORD_CHILD_CHANNEL_ID が未設定のため通知をスキップします");
     return;
   }
+
+  const getChannel = async () => {
+    const channel = await client.channels.fetch(channelId);
+    if (!channel?.isTextBased()) return null;
+    return channel as TextChannel;
+  };
 
   const checkAndNotify = async () => {
     const now = new Date();
     const hour = now.getHours();
     const minute = now.getMinutes();
+    const timeStr = `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
 
-    let targetHour = 7;
+    // 朝の通知
+    let morningHour = 7;
     try {
       const setting = await readSetting("MORNING_NOTIFY_HOUR", spreadsheetId);
-      if (setting) targetHour = Number.parseInt(setting, 10);
+      if (setting) morningHour = Number.parseInt(setting, 10);
     } catch {
       // デフォルト
     }
 
-    if (hour === targetHour && minute === 0) {
+    if (hour === morningHour && minute === 0) {
       try {
-        const channel = await client.channels.fetch(channelId);
-        if (!channel?.isTextBased()) return;
-
+        const channel = await getChannel();
+        if (!channel) return;
         const homework = await getTodayHomework(spreadsheetId);
-        const msg = formatMorningMessage(homework);
-        await (channel as TextChannel).send(msg);
-        console.log(`朝の通知を送信しました (${now.toISOString()})`);
+        await channel.send(formatMorningMessage(homework));
+        console.log(`朝の通知を送信しました (${timeStr})`);
       } catch (err) {
         console.error("朝の通知送信エラー:", err);
+      }
+    }
+
+    // 夜の催促通知
+    let reminderTimes = ["20:00", "21:30"];
+    try {
+      const setting = await readSetting("REMINDER_TIMES", spreadsheetId);
+      if (setting) reminderTimes = setting.split(",").map((s) => s.trim());
+    } catch {
+      // デフォルト
+    }
+
+    if (reminderTimes.includes(timeStr)) {
+      try {
+        const channel = await getChannel();
+        if (!channel) return;
+        const homework = await getTodayHomework(spreadsheetId);
+        const remainingMust = homework.must.filter((t) => t.status !== "完了");
+        if (remainingMust.length === 0) return; // 全完了なら催促不要
+
+        const totalMin = remainingMust.reduce((s, t) => s + t.estimatedMinutes, 0);
+        const lines = [
+          "YO、まだミッション残ってるぞ🎤 時間あるうちにやっちまえ！",
+          "",
+          "⏳ 残りミッション",
+        ];
+        for (const t of remainingMust) {
+          lines.push(`  🔴 ${t.subject} ${t.partName} (${t.estimatedMinutes}分)`);
+        }
+        lines.push("");
+        lines.push(`残り約${totalMin}分、まだ間に合う。ラストスパートかけろ👊`);
+
+        await channel.send(lines.join("\n"));
+        console.log(`催促通知を送信しました (${timeStr}, 残り${remainingMust.length}件)`);
+      } catch (err) {
+        console.error("催促通知送信エラー:", err);
       }
     }
   };
 
   // 1分ごとにチェック
   setInterval(checkAndNotify, 60_000);
-  console.log("朝の通知スケジューラーを起動しました");
+  console.log("通知スケジューラーを起動しました（朝通知 + 催促通知）");
 }

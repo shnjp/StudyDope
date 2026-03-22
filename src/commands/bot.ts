@@ -46,6 +46,33 @@ const previewCommand = new Command("preview")
     }),
   )
   .addCommand(
+    new Command("reminder").description("夜の催促通知メッセージをプレビュー").action(async () => {
+      const spreadsheetId = process.env.SPREADSHEET_ID;
+      if (!spreadsheetId) {
+        console.error("SPREADSHEET_ID が未設定です");
+        process.exit(1);
+      }
+      const homework = await getTodayHomework(spreadsheetId);
+      const remainingMust = homework.must.filter((t) => t.status !== "完了");
+      if (remainingMust.length === 0) {
+        console.log("マスト全完了！催促不要🎉");
+        return;
+      }
+      const totalMin = remainingMust.reduce((s, t) => s + t.estimatedMinutes, 0);
+      const lines = [
+        "YO、まだミッション残ってるぞ🎤 時間あるうちにやっちまえ！",
+        "",
+        "⏳ 残りミッション",
+      ];
+      for (const t of remainingMust) {
+        lines.push(`  🔴 ${t.subject} ${t.partName} (${t.estimatedMinutes}分)`);
+      }
+      lines.push("");
+      lines.push(`残り約${totalMin}分、まだ間に合う。ラストスパートかけろ👊`);
+      console.log(lines.join("\n"));
+    }),
+  )
+  .addCommand(
     new Command("progress").description("進捗確認メッセージをプレビュー").action(async () => {
       const spreadsheetId = process.env.SPREADSHEET_ID;
       if (!spreadsheetId) {
