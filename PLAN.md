@@ -2,10 +2,8 @@
 
 ## 方針
 
-1. まずCLIツールとしてコアロジックをローカルで実装・動作確認する
-2. 一通り整ったらAWSインフラを構築してLambda化する
-3. Discord WebhookをつなげてBot機能を完成させる
-4. Nintendo Switch連携を追加する
+~~フェーズ分けで段階的に構築~~ → CLI + Discord Bot + Switch連携を並行で開発中。
+ローカル常駐（discord.js Gateway方式）で動かし、本番は Fargate/EC2 にデプロイ。
 
 ---
 
@@ -23,155 +21,117 @@
 
 ---
 
-## Phase 1: CLI実装（コアロジック）
+## 完了済み
 
-Discordも AWSも使わず、コマンドラインで全機能を動かせる状態を目指す。
-
-### 1-1. プロジェクト基盤
+### 基盤
 
 - [x] pnpm + TypeScript + Node.js プロジェクトセットアップ
 - [x] Vitest によるテスト環境構築
 - [x] Google Sheets API 認証・読み書き基盤
-- [x] AIプロバイダー抽象インターフェース定義（`AIAnalyzer`）
-- [x] Gemini API 連携実装（gemini-3.1-pro-preview）
-
-### 1-2. Spreadsheet / Google Drive 読み書き
-
 - [x] Google Drive API 認証・アップロード基盤
-- [x] ファイル保存フォルダ構成の初期化（宿題写真・目次・スケジュールPDF）
-- [x] スプレッドシート初期化コマンド（`spreadsheet init`）
-- [x] スプレッドシート診断コマンド（`spreadsheet doctor`）
-- [x] 「年間スケジュール」シートの書き込み（`schedule import`）
-- [x] 「もらったテキスト」シートの書き込み（`toc register`）
-- [x] 「子供の宿題」シートの書き込み（`homework generate`）
-- [x] 設定シートの読み込み（日程タイプ定義の参照）
+- [x] スプレッドシート初期化 / 診断コマンド
+- [x] AIプロバイダー抽象インターフェース（Gemini 3.1 Pro）
+
+### AI解析
+
+- [x] テキスト目次写真の解析（複数画像・複数テキスト、SAPIX科目別ルール）
+- [x] SAPIXスケジュールPDFの解析（Dナンバー・授業日・試験日程・時間割）
+- [x] 宿題写真のAI解析（タスク特定・完了判定・❌マーク検出・丸写し疑惑検出）
+
+### スケジューリング
+
+- [x] 日程タイプと学習時間上限の参照
+- [x] パートの日次配分自動生成（must優先、毎日系均等配分、科目ブロック単位）
+- [x] テスト日・模試日は学習時間0分
+
+### Discord Bot
+
+- [x] discord.js Gateway 方式の Bot 基盤（`bot start`）
+- [x] 朝の自動通知（設定シートの MORNING_NOTIFY_HOUR で時刻指定）
+- [x] `/今日のタスク` スラッシュコマンド（進捗表示）
+- [x] 写真+テキストによる宿題完了報告（AI解析 → タスク特定 → シート更新）
+- [x] 夜の催促通知（REMINDER_TIMES で時刻指定、must未完了時のみ）
+- [x] 親/子供アカウント区別（DISCORD_PARENT_USER_ID）
+- [x] チャンネル制限（DISCORD_CHILD_CHANNEL_ID）
+- [x] 完了時に「もらったテキスト」と「子供の宿題」の両方をステータス連動
+
+### 報酬 & Switch連携
+
+- [x] ポイント管理（付与・残高・使用・履歴記録）
+- [x] 完了時の自動ポイント付与（マスト全完了=30pt, normal=5pt, bonus=10pt）
+- [x] `/ポイント確認` `/ポイント使う` スラッシュコマンド
+- [x] Nintendo みまもりSwitch API 接続（Moon API、認証済み）
+- [x] デバイス一覧・プレイ時間サマリー取得
+- [x] 追加プレイ時間の付与（ポイント使用 → Switch延長）
+
+### CLIコマンド
+
+```
+npm run cli -- spreadsheet init / doctor
+npm run cli -- schedule import sapix-elementary-school --schedule-pdf ... --timetable-pdf ... --grade 5年生
+npm run cli -- toc register --images ... [--dry-run]
+npm run cli -- homework generate --start ... --end ... [--dry-run]
+npm run cli -- bot start
+npm run cli -- bot preview morning / reminder / progress / points / report --subject ...
+npm run cli -- bot switch devices / status / add-time --minutes ...
+```
 
 ---
 
-- [ ] 画像・PDFをDiscordからダウンロード → Google Driveへアップロード
-  - 宿題写真: `宿題写真/YYYY-MM/` 配下に保存
-  - 目次写真: `目次写真/` 配下に保存
-  - スケジュールPDF: `スケジュールPDF/` 配下に保存
-- [ ] 「褒美ポイント」シートの読み書き
-- [ ] 「復習リスト」シートへの書き込み
+## 残タスク
 
-### 1-3. AI解析機能
+### 次: Bot の会話を高度化する（Discord不要でテスト可）
 
-- [x] テキスト目次写真の解析（パート抽出・見込み時間推定・優先度付与）
-  - [x] 複数画像・複数テキスト対応
-  - [x] SAPIX科目別の分解ルールをプロンプトに組み込み（`docs/sapix.md`）
-  - [ ] テキスト分解精度の改善（実運用フィードバック後に調整）
-- [x] SAPIXスケジュールPDFの解析（Dナンバー・授業日・試験日程・時間割抽出）
-- [ ] 宿題写真の解析
-  - [ ] タスク特定（当日分・やり残し・先取りを横断）
-  - [ ] 完了判定
-  - [ ] ❌ / △ マーク検出 → 復習リストへ記録
-  - [ ] 丸写し疑惑検出
-- [ ] 自然文の操作意図解析（「算数 登録しておいて」など）
-- [ ] 自然文の訂正内容解析（「2番を25分に直して」など）
+- [ ] Geminiで自然文理解（「さんすうおわった」「理科と社会やった」「デイリーステップだけ」→ 科目・タスク特定）
+  - 既存の `parseOperationIntent` インターフェースを活用
+  - `bot preview report --message "さんすうぜんぶおわった"` でCLIテスト
+- [ ] 会話の文脈保持（写真送信 → 「どの科目？」→ 次のメッセージで回答 → 前の写真と紐づけ）
+- [ ] ドープ師匠のキャラクター性強化（返答メッセージをGeminiで生成、バリエーション）
+- [ ] スラッシュコマンドの権限制御
+  - `/ポイント使う` は子供のみ
+  - `/ポイント付与` `/再スケジュール` は親のみ
 
-### 1-4. スケジューリングエンジン
+### Discord Bot を実際に動かす
 
-- [x] 日程タイプと学習時間上限の参照
-- [x] パートの日次配分自動生成（`homework generate`）
-  - [x] must優先・前詰めのパート割り振り
-  - [x] 毎日系タスクの均等配分（デイリーステップ、基礎力トレーニング、漢字等）
-  - [x] 科目ブロック単位での配分（同じ科目をまとめる）
-  - [x] テスト日・模試日は学習時間0分
-  - [ ] 配分バランスの改善（後半の日が軽くなりすぎる問題）
-  - [ ] 複数テキスト間の優先順位（設定プロンプト参照）
-- [ ] 親の再スケジュール指示によるやり残し再配置
+- [ ] Discord Developer Portal でアプリ・Bot作成
+- [ ] Bot Token / App ID / Guild ID を `.env` に設定
+- [ ] `DISCORD_CHILD_CHANNEL_ID` / `DISCORD_PARENT_USER_ID` を設定シートに記入
+- [ ] `bot start` で実動テスト
 
-### 1-5. タスク管理ロジック
+### 運用しながら改善
+
+- [ ] テキスト分解精度の改善（実際の宿題写真でフィードバック → `docs/sapix.md` 更新）
+- [ ] AI宿題写真解析の精度検証（実際の宿題写真が必要）
+- [ ] スケジュール配分バランスの改善（後半の日が軽くなりすぎる問題）
+- [ ] 複数テキスト間の優先順位（設定プロンプト参照）
+
+### タスク管理ロジック
 
 - [ ] 日次リセット処理（前日マスト未完了 → 当日ノルマに積む）
 - [ ] 先取りタスクの完了記録・予定日スキップ
 - [ ] 重複報告の上書き処理（二重ポイント付与なし）
+- [ ] 親の再スケジュール指示によるやり残し再配置
 
-### 1-6. 褒美ポイントロジック
+### 親向けDiscord操作
 
-- [ ] マスト全完了判定 → ポイント付与
-- [ ] 普通・努力目標タスク完了ごとのボーナスポイント付与（先取り含む）
-- [ ] 残高管理・履歴記録
+- [ ] テキスト登録（写真送信 → `toc register` 相当）
+- [ ] スケジュール更新（PDF送信 → `schedule import` 相当）
+- [ ] `/宿題一覧` `/再スケジュール` コマンド
+- [ ] `/ポイント付与` `/ポイント調整` コマンド
 
-### 1-7. CLIコマンド
+### その他
 
-上記ロジックをコマンドラインから操作できるようにする。
-
-```
-# 実装済み
-npm run cli -- spreadsheet init          # シート初期化
-npm run cli -- spreadsheet doctor        # シート診断
-npm run cli -- schedule import sapix-elementary-school --schedule-pdf ... --timetable-pdf ... --grade 5年生
-npm run cli -- toc register --images ./cover.jpg ./toc.jpg [--dry-run]
-npm run cli -- homework generate --start 2026-03-22 --end 2026-03-28 [--dry-run]
-
-# 未実装
-npm run cli -- report --image ./homework.jpg
-npm run cli -- reset-daily
-npm run cli -- use-points --minutes 30
-npm run cli -- reschedule
-```
+- [ ] 画像・PDFをDiscordからダウンロード → Google Driveへアップロード
+- [ ] 「復習リスト」シートへの書き込み（❌マーク検出時）
+- [ ] Switch制御失敗時のフォールバック（ポイント返還 or 親通知）
+- [ ] 本番デプロイ（Fargate or EC2）
 
 ---
 
-## Phase 2: AWS基盤構築
+## メモ
 
-CLIで動作確認済みのロジックをLambda化する。
-
-### 2-1. インフラ定義（AWS CDK）
-
-- [ ] Lambda関数定義（Discord Handler / Scheduler / AI Analyzer / Spreadsheet / Switch Control）
-- [ ] Step Functions ステートマシン定義（写真報告フロー・ご褒美付与フロー）
-- [ ] EventBridge ルール（04:00 / 07:00 / 30分ごと）
-- [ ] API Gateway（Discord Webhook エンドポイント）
-- [ ] DynamoDB テーブル（会話状態管理）
-- [ ] SSM Parameter Store（APIキー・チャンネルIDマッピング）
-- [ ] Google Drive フォルダ構成（子供ごと・宿題写真/目次/スケジュールPDF）
-
-### 2-2. Lambda化
-
-- [ ] CLIロジックをLambdaハンドラーに移植
-- [ ] Scheduler Lambda（4時リセット・7時通知・30分ごと催促チェック）
-- [ ] Switch Control Lambda（Playwright on Lambda Layer）
-
----
-
-## Phase 3: Discord連携
-
-### 3-1. Discord Bot設定
-
-- [ ] Discord Developer Portalでアプリ・Bot作成
-- [ ] Interactions Endpoint URLの設定
-- [ ] スラッシュコマンドの登録
-
-### 3-2. Discord Handler Lambda実装
-
-- [ ] Ed25519署名検証
-- [ ] チャンネルIDで子供を識別・SpreadsheetIDを取得
-- [ ] 送信者IDで親/子供を判定
-- [ ] コマンド・写真投稿を解析してStep Functionsを起動
-- [ ] Deferred responseによる非同期返答
-
-### 3-3. 会話フロー実装
-
-- [ ] 目次登録の確認フロー（DynamoDBで状態管理）
-- [ ] タスク特定の問い合わせフロー
-- [ ] 割り込み時のキャンセル処理
-
----
-
-## Phase 4: Nintendo Switch連携
-
-- [ ] みまもりSwitch のUIをPlaywrightで調査・スクレイピング実装
-- [ ] Lambda Layerへのブラウザパッケージング
-- [ ] 失敗時フォールバック（Discord謝罪DM・残高保持）
-
----
-
-## メモ・TODO
-
-- Nintendo みまもりSwitch のスクレイピング対象URLや操作手順は事前に手動で確認しておく
-- Gemini APIのレート制限・コストをフェーズ1で把握しておく
+- みまもりSwitch の add-time はデバイスがオンラインになったタイミングで反映される
+- Gemini APIのレート制限・コストに注意（現状 $0.01-0.02/回）
 - Google Sheets APIのクォータに注意（特に写真報告が重なる時間帯）
-- テキスト分解の精度は実運用でフィードバックを得てから改善（`docs/sapix.md` に知見を蓄積）
+- テキスト分解の精度は `docs/sapix.md` に知見を蓄積
+- Nintendo Session Token の有効期限は長い（数ヶ月）が失効したら `npx nxapi pctl auth` で再取得
