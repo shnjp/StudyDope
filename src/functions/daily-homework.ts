@@ -1,4 +1,4 @@
-import { readSheet, writeSheet } from "./spreadsheet.js";
+import { appendSheet, readSheet, writeSheet } from "./spreadsheet.js";
 import { formatLocalDate } from "./scheduler.js";
 
 const HOMEWORK_SHEET = "子供の宿題";
@@ -96,6 +96,47 @@ export function findTaskByPartName(
 ): HomeworkTask | undefined {
   const all = [...homework.must, ...homework.normal, ...homework.bonus];
   return all.find((t) => t.partName.includes(partName) && t.status !== "完了");
+}
+
+/** 前日のマスト未完了タスクを当日に繰り越す */
+export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<HomeworkTask[]> {
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  const yesterdayStr = formatLocalDate(yesterday);
+  const todayStr = formatLocalDate(today);
+
+  // 前日の未完了マストタスクを取得
+  const yesterdayHomework = await getHomeworkForDate(spreadsheetId, yesterdayStr);
+  const unfinishedMust = yesterdayHomework.must.filter((t) => t.status !== "完了");
+  if (unfinishedMust.length === 0) return [];
+
+  // 当日の既存タスクを取得（重複チェック用）
+  const todayHomework = await getHomeworkForDate(spreadsheetId, todayStr);
+  const todayKeys = new Set(
+    [...todayHomework.must, ...todayHomework.normal, ...todayHomework.bonus].map(
+      (t) => `${t.textbookId}::${t.partName}`,
+    ),
+  );
+
+  // 重複しないタスクだけ繰り越す
+  const toCarry = unfinishedMust.filter((t) => !todayKeys.has(`${t.textbookId}::${t.partName}`));
+  if (toCarry.length === 0) return [];
+
+  const rows = toCarry.map((t) => [
+    todayStr,
+    t.subject,
+    t.textbookId,
+    t.partName,
+    String(t.estimatedMinutes),
+    "must",
+    "未着手",
+    "",
+    "前日繰越",
+  ]);
+
+  await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, rows);
+  return toCarry;
 }
 
 // ---- メッセージフォーマット ----

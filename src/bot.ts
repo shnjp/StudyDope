@@ -11,6 +11,7 @@ import { GeminiAnalyzer } from "./ai/gemini.js";
 import type { ImageInput } from "./ai/interface.js";
 import {
   type HomeworkTask,
+  carryOverUnfinishedTasks,
   completeTask,
   formatMorningMessage,
   formatProgressMessage,
@@ -526,6 +527,14 @@ function scheduleNotifications(
       try {
         const channel = await getChannel();
         if (!channel) return;
+
+        // 前日マスト未完了タスクを繰り越す
+        const carried = await carryOverUnfinishedTasks(spreadsheetId);
+        if (carried.length > 0) {
+          const names = carried.map((t) => `  🔴 ${t.subject} ${t.partName}`).join("\n");
+          await channel.send(`⚠️ 昨日やり残したマストがあるぜ、今日に追加したからな👊\n\n${names}`);
+        }
+
         const homework = await getTodayHomework(spreadsheetId);
         await channel.send(formatMorningMessage(homework));
         console.log(`朝の通知を送信しました (${timeStr})`);
