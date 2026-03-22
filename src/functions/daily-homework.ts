@@ -58,10 +58,29 @@ export async function getTodayHomework(spreadsheetId: string): Promise<DailyHome
   return getHomeworkForDate(spreadsheetId, today);
 }
 
-/** タスクを完了にする */
-export async function completeTask(spreadsheetId: string, rowIndex: number): Promise<void> {
+const TEXTBOOK_SHEET = "もらったテキスト";
+
+/** タスクを完了にする（子供の宿題 + もらったテキストの両方を更新） */
+export async function completeTask(spreadsheetId: string, task: HomeworkTask): Promise<void> {
   const now = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
-  await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${rowIndex}:H${rowIndex}`, [["完了", now]]);
+
+  // 「子供の宿題」シートを完了に
+  await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${task.rowIndex}:H${task.rowIndex}`, [
+    ["完了", now],
+  ]);
+
+  // 「もらったテキスト」シートの該当行も完了に
+  const textbookRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:J`);
+  for (let i = 1; i < textbookRows.length; i++) {
+    const r = textbookRows[i];
+    if (r[0] === task.textbookId && r[4] === task.partName && r[7] !== "完了") {
+      const sheetRow = i + 1;
+      await writeSheet(spreadsheetId, `${TEXTBOOK_SHEET}!H${sheetRow}:I${sheetRow}`, [
+        ["完了", now],
+      ]);
+      break;
+    }
+  }
 }
 
 /** 科目名で未完了タスクをフィルタ */

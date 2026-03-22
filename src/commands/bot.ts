@@ -64,7 +64,7 @@ const previewCommand = new Command("preview")
 
         if (!options.dryRun) {
           for (const t of tasks) {
-            await completeTask(spreadsheetId, t.rowIndex);
+            await completeTask(spreadsheetId, t);
           }
         }
 

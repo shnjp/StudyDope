@@ -53,11 +53,20 @@ export async function startBot(): Promise<void> {
   });
   console.log("スラッシュコマンド登録完了");
 
+  // ---- 設定読み込み ----
+  const parentUserId = await readSetting("DISCORD_PARENT_USER_ID", spreadsheetId);
+  const childChannelId = await readSetting("DISCORD_CHILD_CHANNEL_ID", spreadsheetId);
+
+  const isParent = (userId: string) => parentUserId === userId;
+  const isChildChannel = (channelId: string) => childChannelId === channelId;
+
   // ---- イベントハンドラ ----
 
   client.once(Events.ClientReady, (c) => {
     console.log(`✅ Bot起動完了: ${c.user.tag}`);
-    scheduleMorningNotification(client, spreadsheetId);
+    if (parentUserId) console.log(`  親ユーザーID: ${parentUserId}`);
+    if (childChannelId) console.log(`  子供チャンネルID: ${childChannelId}`);
+    scheduleMorningNotification(client, spreadsheetId, childChannelId);
   });
 
   // スラッシュコマンド
@@ -72,11 +81,18 @@ export async function startBot(): Promise<void> {
     }
   });
 
-  // メッセージ受信（写真+テキストによる完了報告）
+  // メッセージ受信
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot) return;
+    if (!isChildChannel(message.channelId)) return;
 
-    // 写真が添付されているメッセージのみ処理
+    // 親からのメッセージ → 管理系操作（TODO: テキスト登録、スケジュール等）
+    if (isParent(message.author.id)) {
+      // 将来: 目次写真登録、スケジュール更新などを処理
+      return;
+    }
+
+    // 子供からのメッセージ → 写真+テキストによる完了報告
     const hasImage = message.attachments.some((a) => a.contentType?.startsWith("image/"));
     if (!hasImage) return;
 
@@ -124,7 +140,7 @@ export async function startBot(): Promise<void> {
 
     // 完了処理
     for (const task of toComplete) {
-      await completeTask(spreadsheetId, task.rowIndex);
+      await completeTask(spreadsheetId, task);
     }
 
     // 完了後の進捗を再取得
@@ -167,34 +183,37 @@ export async function startBot(): Promise<void> {
 
 // ---- 朝の自動通知 ----
 
-function scheduleMorningNotification(client: Client, spreadsheetId: string): void {
+function scheduleMorningNotification(
+  client: Client,
+  spreadsheetId: string,
+  channelId: string | undefined,
+): void {
+  if (!channelId) {
+    console.warn("DISCORD_CHILD_CHANNEL_ID が未設定のため朝の通知をスキップします");
+    return;
+  }
+
   const checkAndNotify = async () => {
     const now = new Date();
     const hour = now.getHours();
     const minute = now.getMinutes();
 
-    // 設定シートから通知時刻を取得（デフォルト7時）
     let targetHour = 7;
     try {
       const setting = await readSetting("MORNING_NOTIFY_HOUR", spreadsheetId);
       if (setting) targetHour = Number.parseInt(setting, 10);
     } catch {
-      // 読み取り失敗時はデフォルト
+      // デフォルト
     }
 
     if (hour === targetHour && minute === 0) {
       try {
-        const channelId = await readSetting("DISCORD_CHILD_CHANNEL_ID", spreadsheetId);
-        if (!channelId) {
-          console.warn("DISCORD_CHILD_CHANNEL_ID が未設定です");
-          return;
-        }
         const channel = await client.channels.fetch(channelId);
         if (!channel?.isTextBased()) return;
 
         const homework = await getTodayHomework(spreadsheetId);
-        const message = formatMorningMessage(homework);
-        await (channel as TextChannel).send(message);
+        const msg = formatMorningMessage(homework);
+        await (channel as TextChannel).send(msg);
         console.log(`朝の通知を送信しました (${now.toISOString()})`);
       } catch (err) {
         console.error("朝の通知送信エラー:", err);
