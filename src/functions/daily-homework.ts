@@ -98,6 +98,66 @@ export function findTaskByPartName(
   return all.find((t) => t.partName.includes(partName) && t.status !== "完了");
 }
 
+/** 明日〜N日後の未完了タスクを取得（先取り完了用） */
+export async function getUpcomingTasks(spreadsheetId: string, days = 7): Promise<HomeworkTask[]> {
+  const today = new Date();
+  const todayStr = formatLocalDate(today);
+
+  // 対象日付の集合を作成（明日〜N日後）
+  const targetDates = new Set<string>();
+  for (let i = 1; i <= days; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() + i);
+    targetDates.add(formatLocalDate(d));
+  }
+
+  const rows = await readSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`);
+  const tasks: HomeworkTask[] = [];
+
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r[0] || !targetDates.has(r[0])) continue;
+    const status = r[6] ?? "未着手";
+    if (status === "完了") continue;
+
+    tasks.push({
+      rowIndex: i + 1,
+      date: r[0],
+      subject: r[1] ?? "",
+      textbookId: r[2] ?? "",
+      partName: r[3] ?? "",
+      estimatedMinutes: Number.parseInt(r[4], 10) || 0,
+      priority: (r[5] as "must" | "normal" | "bonus") ?? "normal",
+      status,
+    });
+  }
+
+  return tasks;
+}
+
+/** タスクを先取り完了にする（備考に「先取り完了」を記載） */
+export async function completeTaskEarly(spreadsheetId: string, task: HomeworkTask): Promise<void> {
+  const now = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
+
+  // 「子供の宿題」シートを完了に（備考に先取り完了を記載）
+  await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${task.rowIndex}:I${task.rowIndex}`, [
+    ["完了", now, "先取り完了"],
+  ]);
+
+  // 「もらったテキスト」シートの該当行も完了に
+  const textbookRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:J`);
+  for (let i = 1; i < textbookRows.length; i++) {
+    const r = textbookRows[i];
+    if (r[0] === task.textbookId && r[4] === task.partName && r[7] !== "完了") {
+      const sheetRow = i + 1;
+      await writeSheet(spreadsheetId, `${TEXTBOOK_SHEET}!H${sheetRow}:I${sheetRow}`, [
+        ["完了", now],
+      ]);
+      break;
+    }
+  }
+}
+
 /** 前日のマスト未完了タスクを当日に繰り越す */
 export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<HomeworkTask[]> {
   const today = new Date();

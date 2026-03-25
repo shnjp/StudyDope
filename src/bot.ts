@@ -13,9 +13,11 @@ import {
   type HomeworkTask,
   carryOverUnfinishedTasks,
   completeTask,
+  completeTaskEarly,
   formatMorningMessage,
   formatProgressMessage,
   getTodayHomework,
+  getUpcomingTasks,
 } from "./functions/daily-homework.js";
 import { createSwitchClient } from "./functions/nintendo-switch.js";
 import {
@@ -263,10 +265,18 @@ export async function startBot(): Promise<void> {
     const homework = await getTodayHomework(spreadsheetId);
     const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
     const remaining = allTasks.filter((t) => t.status !== "完了");
+    let isEarlyCompletion = false;
 
+    // 今日のタスクが全完了 → 先取りタスクを検索
     if (remaining.length === 0) {
-      await channel.send("今日のミッションはもう全部クリア済みだ👊");
-      return;
+      const upcoming = await getUpcomingTasks(spreadsheetId);
+      if (upcoming.length === 0) {
+        await channel.send("今日のミッションはもう全部クリア済みだ👊 先のタスクもないぜ！");
+        return;
+      }
+      // 先取りモードで処理を続行
+      remaining.push(...upcoming);
+      isEarlyCompletion = true;
     }
 
     // Gemini で自然文を解析
@@ -277,7 +287,7 @@ export async function startBot(): Promise<void> {
     if (parsed.unclear) {
       const remainingList = remaining.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
       await channel.send(
-        `写真受け取ったぜ📸\nどの科目の写真か教えてくれ👇\n今日残ってるのはこれだぜ:\n\n${remainingList}`,
+        `写真受け取ったぜ📸\nどの科目の写真か教えてくれ👇\n${isEarlyCompletion ? "先取りできるタスク" : "今日残ってるの"}はこれだぜ:\n\n${remainingList}`,
       );
       return;
     }
@@ -297,6 +307,30 @@ export async function startBot(): Promise<void> {
     // AI が matchedTasks を返したがマッチしない場合、科目で fallback
     if (toComplete.length === 0 && parsed.subject) {
       toComplete = remaining.filter((t) => t.subject === parsed.subject);
+    }
+
+    // 当日タスクでマッチしなかった場合、先取りタスクを検索
+    if (toComplete.length === 0 && !isEarlyCompletion) {
+      const upcoming = await getUpcomingTasks(spreadsheetId);
+      const upcomingNames = upcoming.map((t) => `${t.subject}: ${t.partName}`);
+      if (upcoming.length > 0) {
+        const reParsed = await analyzer.parseHomeworkReport(text, upcomingNames);
+        if (!reParsed.unclear) {
+          for (const taskName of reParsed.matchedTasks) {
+            const matched = upcoming.find(
+              (t) =>
+                t.partName === taskName ||
+                `${t.subject}: ${t.partName}` === taskName ||
+                taskName.endsWith(t.partName),
+            );
+            if (matched && !toComplete.includes(matched)) toComplete.push(matched);
+          }
+          if (toComplete.length === 0 && reParsed.subject) {
+            toComplete = upcoming.filter((t) => t.subject === reParsed.subject);
+          }
+          if (toComplete.length > 0) isEarlyCompletion = true;
+        }
+      }
     }
 
     if (toComplete.length === 0) {
@@ -341,7 +375,11 @@ export async function startBot(): Promise<void> {
 
     // 完了処理
     for (const task of toComplete) {
-      await completeTask(spreadsheetId, task);
+      if (isEarlyCompletion) {
+        await completeTaskEarly(spreadsheetId, task);
+      } else {
+        await completeTask(spreadsheetId, task);
+      }
     }
 
     // 完了後の進捗
@@ -356,8 +394,9 @@ export async function startBot(): Promise<void> {
     const completedNames = toComplete.map((t) => `${t.subject} ${t.partName}`).join(", ");
     let characterLine: string;
     try {
+      const earlyNote = isEarlyCompletion ? "（先取りで予定日より前に完了！）" : "";
       const charResp = await analyzer.generateCharacterResponse(
-        `子供が宿題を完了報告した。完了タスク: ${completedNames}。マスト進捗: ${mustDone}/${mustTotal}。${mustDone === mustTotal ? "マスト全完了！" : ""}`,
+        `子供が宿題を完了報告した。完了タスク: ${completedNames}。${earlyNote}マスト進捗: ${mustDone}/${mustTotal}。${mustDone === mustTotal ? "マスト全完了！" : ""}`,
       );
       characterLine = charResp.message;
     } catch {
@@ -368,13 +407,19 @@ export async function startBot(): Promise<void> {
     }
 
     const lines: string[] = [];
+    if (isEarlyCompletion) {
+      lines.push("🚀 先取りクリア！予定日より前に片付けたな、やるじゃねーか！");
+      lines.push("");
+    }
     if (toComplete.length === 1) {
-      lines.push(`${toComplete[0].subject} ${toComplete[0].partName} ── CONFIRMED！💪`);
+      const dateNote = isEarlyCompletion ? ` (予定: ${toComplete[0].date})` : "";
+      lines.push(`${toComplete[0].subject} ${toComplete[0].partName}${dateNote} ── CONFIRMED！💪`);
     } else {
       const subjects = [...new Set(toComplete.map((t) => t.subject))];
       lines.push(`${subjects.join("・")}の以下をクリアにしたぜ💪`);
       for (const t of toComplete) {
-        lines.push(`  ✅ ${t.partName}`);
+        const dateNote = isEarlyCompletion ? ` (予定: ${t.date})` : "";
+        lines.push(`  ✅ ${t.partName}${dateNote}`);
       }
     }
 

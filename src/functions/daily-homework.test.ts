@@ -3,6 +3,7 @@ import {
   type DailyHomework,
   type HomeworkTask,
   carryOverUnfinishedTasks,
+  getUpcomingTasks,
   findTaskByPartName,
   findTasksBySubject,
   formatMorningMessage,
@@ -281,5 +282,82 @@ describe("carryOverUnfinishedTasks", () => {
 
     readMock.mockRestore();
     appendMock.mockRestore();
+  });
+});
+
+// ---- getUpcomingTasks ----
+
+describe("getUpcomingTasks", () => {
+  const header = [
+    "予定日",
+    "科目",
+    "テキスト番号",
+    "パート名",
+    "見込み時間",
+    "優先度",
+    "ステータス",
+    "完了日時",
+    "備考",
+  ];
+
+  function futureDate(daysAhead: number): string {
+    const d = new Date();
+    d.setDate(d.getDate() + daysAhead);
+    return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+  }
+
+  it("明日〜7日後の未完了タスクを取得する", async () => {
+    const sheetData = [
+      header,
+      [futureDate(1), "算数", "510-05", "確認問題", "15", "must", "未着手", "", ""],
+      [futureDate(3), "理科", "510-06", "デイリーステップ", "10", "normal", "未着手", "", ""],
+      [futureDate(8), "国語", "510-07", "漢字の学習", "10", "must", "未着手", "", ""],
+    ];
+
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
+
+    const result = await getUpcomingTasks("test-id");
+
+    // 8日後は範囲外なので2件のみ
+    expect(result).toHaveLength(2);
+    expect(result[0].partName).toBe("確認問題");
+    expect(result[1].partName).toBe("デイリーステップ");
+
+    readMock.mockRestore();
+  });
+
+  it("完了済みタスクは除外される", async () => {
+    const sheetData = [
+      header,
+      [futureDate(1), "算数", "510-05", "確認問題", "15", "must", "完了", "2026-03-23 18:00", ""],
+      [futureDate(2), "理科", "510-06", "デイリーステップ", "10", "normal", "未着手", "", ""],
+    ];
+
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
+
+    const result = await getUpcomingTasks("test-id");
+
+    expect(result).toHaveLength(1);
+    expect(result[0].partName).toBe("デイリーステップ");
+
+    readMock.mockRestore();
+  });
+
+  it("当日のタスクは含まれない", async () => {
+    const todayDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+    const sheetData = [
+      header,
+      [todayDate, "算数", "510-05", "確認問題", "15", "must", "未着手", "", ""],
+      [futureDate(1), "理科", "510-06", "デイリーステップ", "10", "normal", "未着手", "", ""],
+    ];
+
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
+
+    const result = await getUpcomingTasks("test-id");
+
+    expect(result).toHaveLength(1);
+    expect(result[0].partName).toBe("デイリーステップ");
+
+    readMock.mockRestore();
   });
 });
