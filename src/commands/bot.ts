@@ -276,37 +276,105 @@ const switchCommand = new Command("switch")
     new Command("status")
       .description("デバイスの状態を取得")
       .option("--device-id <id>", "デバイスID（省略時は最初のデバイス）")
-      .action(async (options: { deviceId?: string }) => {
+      .option("--detail", "JSON詳細を表示")
+      .action(async (options: { deviceId?: string; detail?: boolean }) => {
         const { createSwitchClient } = await import("../functions/nintendo-switch.js");
         const client = createSwitchClient();
-        let deviceId = options.deviceId;
-        if (!deviceId) {
-          const devices = await client.getDevices();
-          if (devices.length === 0) {
-            console.error("デバイスが見つかりません");
-            process.exit(1);
+
+        const devices = await client.getDevices();
+        if (devices.length === 0) {
+          console.error("デバイスが見つかりません");
+          process.exit(1);
+        }
+
+        const targetDevices = options.deviceId
+          ? devices.filter((d) => d.deviceId === options.deviceId)
+          : devices;
+
+        if (targetDevices.length === 0) {
+          console.error(`デバイス ${options.deviceId} が見つかりません`);
+          process.exit(1);
+        }
+
+        for (const device of targetDevices) {
+          if (targetDevices.length > 1) {
+            console.log(`\n${"=".repeat(50)}`);
           }
-          deviceId = devices[0].deviceId;
-          console.log(`デバイス: ${devices[0].label} (${deviceId})\n`);
-        }
+          console.log(`デバイス: ${device.label} (${device.deviceId})\n`);
 
-        console.log("=== デバイス詳細 ===");
-        const detail = await client.getDeviceDetail(deviceId);
-        console.log(JSON.stringify(detail, null, 2));
+          if (options.detail) {
+            console.log("=== デバイス詳細 ===");
+            const detail = await client.getDeviceDetail(device.deviceId);
+            console.log(JSON.stringify(detail, null, 2));
+          }
 
-        console.log("\n=== ペアレンタルコントロール設定 (v2) ===");
-        try {
-          const setting = await client.getParentalControlSetting(deviceId);
-          console.log(JSON.stringify(setting, null, 2));
-        } catch (err) {
-          console.log(`  取得失敗: ${err instanceof Error ? err.message : err}`);
-        }
+          console.log("=== ペアレンタルコントロール設定 ===");
+          try {
+            const response = (await client.getParentalControlSetting(device.deviceId)) as {
+              parentalControlSetting?: {
+                playTimerRegulations?: {
+                  dailyRegulations?: {
+                    bedtime?: {
+                      enabled?: boolean;
+                      startingTime?: { hour: number; minute: number };
+                      endingTime?: { hour: number; minute: number };
+                    };
+                    timeToPlayInOneDay?: { enabled?: boolean; limitTime?: number };
+                  };
+                };
+              };
+              ownedDevice?: {
+                device?: {
+                  extraPlayingTime?: { status?: string; additionalTime?: number } | null;
+                };
+              };
+            };
 
-        console.log("\n=== プレイ時間サマリー（直近7日） ===");
-        const summaries = await client.getDailySummaries(deviceId);
-        for (const s of summaries.slice(-7)) {
-          const playMin = Math.round(s.playingTime / 60);
-          console.log(`  ${s.date}: ${playMin}分プレイ`);
+            if (options.detail) {
+              console.log(JSON.stringify(response, null, 2));
+            } else {
+              const daily =
+                response?.parentalControlSetting?.playTimerRegulations?.dailyRegulations;
+              const timer = daily?.timeToPlayInOneDay;
+              const bedtime = daily?.bedtime;
+              const extra = response?.ownedDevice?.device?.extraPlayingTime;
+
+              if (timer?.enabled) {
+                console.log(`  1日の制限時間: ${timer.limitTime}分`);
+              } else {
+                console.log("  1日の制限時間: なし");
+              }
+
+              const fmt = (t: { hour: number; minute: number }) =>
+                `${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")}`;
+              if (bedtime?.enabled && bedtime.startingTime && bedtime.endingTime) {
+                console.log(
+                  `  おやすみ時間: ${fmt(bedtime.endingTime)}〜${fmt(bedtime.startingTime)}`,
+                );
+              } else {
+                console.log("  おやすみ時間: なし");
+              }
+
+              if (extra) {
+                const extraStr =
+                  extra.status === "TO_INFINITY"
+                    ? "無制限"
+                    : extra.additionalTime != null
+                      ? `${extra.additionalTime}分`
+                      : (extra.status ?? "なし");
+                console.log(`  追加プレイ時間: ${extraStr}`);
+              }
+            }
+          } catch (err) {
+            console.log(`  取得失敗: ${err instanceof Error ? err.message : err}`);
+          }
+
+          console.log("\n=== プレイ時間サマリー（直近7日） ===");
+          const summaries = await client.getDailySummaries(device.deviceId);
+          for (const s of summaries.slice(-7)) {
+            const playMin = Math.round(s.playingTime / 60);
+            console.log(`  ${s.date}: ${playMin}分プレイ`);
+          }
         }
       }),
   )
@@ -329,8 +397,33 @@ const switchCommand = new Command("switch")
           console.log(`デバイス: ${devices[0].label} (${deviceId})`);
         }
         const minutes = Number.parseInt(options.minutes, 10);
-        await client.addExtraPlayingTime(deviceId, minutes);
-        console.log(`✅ ${minutes}分の追加プレイ時間を付与しました`);
+
+        console.log(`${minutes}分の追加プレイ時間をリクエスト中...`);
+        const result = await client.addExtraPlayingTime(deviceId, minutes, {
+          onProgress: (status, detail) => {
+            if (status === "update") console.log("  → リクエスト送信");
+            else if (status === "confirm") console.log("  → 確認送信（おやすみ延長なし）");
+            else if (status === "poll") {
+              const state = detail as { status: string };
+              if (state.status !== "SUCCESS") console.log("  → Switch同期待ち...");
+            }
+          },
+        });
+
+        if (result.success) {
+          const extra = result.extraPlayingTime;
+          const total = extra?.inOneDay?.duration ?? minutes;
+          console.log(`\n✅ 追加プレイ時間: ${total}分`);
+          if (extra?.bedtime?.endTime) {
+            const bt = extra.bedtime.endTime;
+            console.log(
+              `  おやすみ時間延長: ${String(bt.hour).padStart(2, "0")}:${String(bt.minute).padStart(2, "0")}まで`,
+            );
+          }
+        } else {
+          console.log("\n⚠️ タイムアウト: Switchが同期するまでに時間がかかっています");
+          console.log("  Switchがオンラインであれば間もなく反映されます");
+        }
       }),
   );
 

@@ -9,7 +9,7 @@ const NINTENDO_ACCOUNT_URL = "https://accounts.nintendo.com";
 const MOON_API_URL = "https://api-lp1.pctl.srv.nintendo.net/moon";
 const MOON_APP_URL = "https://app.lp1.znma.srv.nintendo.net";
 const CLIENT_ID = "54789befb391a838";
-const USER_AGENT = "moon_ANDROID/2.3.2 (com.nintendo.znma; build:640; ANDROID 34)";
+const USER_AGENT = "moon_ANDROID/2.4.0 (com.nintendo.znma; build:660; ANDROID 34)";
 
 const MOON_SCOPES = [
   "openid",
@@ -124,8 +124,8 @@ export class NintendoSwitchClient {
       "User-Agent": USER_AGENT,
       "X-Moon-App-Id": "com.nintendo.znma",
       "X-Moon-Os-Language": "ja-JP",
-      "X-Moon-App-Display-Version": "2.3.2",
-      "X-Moon-App-Internal-Version": "640",
+      "X-Moon-App-Display-Version": "2.4.0",
+      "X-Moon-App-Internal-Version": "660",
       "X-Moon-Os": "ANDROID",
       "X-Moon-Os-Version": "34",
       "X-Moon-Model": "Pixel 4 XL",
@@ -213,30 +213,162 @@ export class NintendoSwitchClient {
   /** ペアレンタルコントロール設定を取得 (v2 API) */
   async getParentalControlSetting(deviceId: string): Promise<unknown> {
     return this.requestV2(
-      "POST",
-      "/v2/actions/parentalControlSetting/fetchParentalControlSetting",
-      { deviceId },
+      "GET",
+      `/v2/actions/parentalControlSetting/fetchParentalControlSetting?deviceId=${encodeURIComponent(deviceId)}`,
     );
   }
 
   /**
-   * 追加プレイ時間を付与（今日だけ）(v2 API)
+   * 追加プレイ時間を付与（今日だけ）
+   * 3段階フロー: updateExtraPlayingTime → confirmExtraPlayingTime → fetchExtraPlayingTimeState ポーリング
    * @param deviceId デバイスID
    * @param additionalMinutes 追加する分数（-1で無制限）
+   * @param options.withBedtime おやすみ時間を延長するか（デフォルト: false）
+   * @param options.pollTimeoutMs ポーリングタイムアウト（デフォルト: 30秒）
+   * @param options.onProgress 進捗コールバック
    */
-  async addExtraPlayingTime(deviceId: string, additionalMinutes: number): Promise<void> {
-    const body: Record<string, unknown> = {
+  async addExtraPlayingTime(
+    deviceId: string,
+    additionalMinutes: number,
+    options?: {
+      withBedtime?: boolean;
+      pollTimeoutMs?: number;
+      onProgress?: (status: string, detail?: unknown) => void;
+    },
+  ): Promise<ExtraPlayingTimeResult> {
+    const { withBedtime = false, pollTimeoutMs = 30_000, onProgress } = options ?? {};
+
+    // Step 1: updateExtraPlayingTime
+    const updateBody: Record<string, unknown> = {
       deviceId,
       additionalTime: additionalMinutes,
       status: "TO_ADDED",
     };
     if (additionalMinutes === -1) {
-      body.status = "TO_INFINITY";
-      delete body.additionalTime;
+      updateBody.status = "TO_INFINITY";
+      delete updateBody.additionalTime;
     }
-    await this.requestV2("POST", "/v2/actions/device/updateExtraPlayingTime", body);
+
+    type UpdateResponse = {
+      deviceId: string;
+      status: string;
+      nextStepDetail: { estimatedBedtimeChanges: { from: string; to: string } } | null;
+      updatedAt: number;
+    };
+
+    const updateResult = await this.requestV2<UpdateResponse>(
+      "POST",
+      "/v2/actions/device/updateExtraPlayingTime",
+      updateBody,
+    );
+    onProgress?.("update", updateResult);
+
+    // Step 2: confirmExtraPlayingTime（nextStepDetail がある場合は必須）
+    if (updateResult.nextStepDetail) {
+      const confirmBody: Record<string, unknown> = {
+        additionalTime: additionalMinutes,
+        withBedtime,
+        deviceId,
+      };
+      if (additionalMinutes === -1) {
+        delete confirmBody.additionalTime;
+      }
+      const confirmResult = await this.requestV2(
+        "POST",
+        "/v2/actions/device/confirmExtraPlayingTime",
+        confirmBody,
+      );
+      onProgress?.("confirm", confirmResult);
+    }
+
+    // Step 3: fetchExtraPlayingTimeState をポーリング
+    const startTime = Date.now();
+    const pollInterval = 2_000;
+
+    while (Date.now() - startTime < pollTimeoutMs) {
+      const state = await this.requestV2<ExtraPlayingTimeState>(
+        "GET",
+        `/v3/actions/device/fetchExtraPlayingTimeState?deviceId=${encodeURIComponent(deviceId)}`,
+      );
+      onProgress?.("poll", state);
+
+      if (state.status === "SUCCESS") {
+        return {
+          success: true,
+          extendedPlayingTime: state.extendedPlayingTime ?? null,
+          extraPlayingTime: state.ownedDevice?.device?.extraPlayingTime ?? null,
+        };
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, pollInterval));
+    }
+
+    return { success: false, extendedPlayingTime: null, extraPlayingTime: null };
+  }
+
+  /**
+   * 追加プレイ時間をキャンセル
+   */
+  async cancelExtraPlayingTime(
+    deviceId: string,
+    options?: { pollTimeoutMs?: number; onProgress?: (status: string, detail?: unknown) => void },
+  ): Promise<ExtraPlayingTimeResult> {
+    const { pollTimeoutMs = 30_000, onProgress } = options ?? {};
+
+    await this.requestV2("POST", "/v2/actions/device/updateExtraPlayingTime", {
+      deviceId,
+      status: "TO_CANCELED",
+    });
+    onProgress?.("cancel_requested", null);
+
+    const startTime = Date.now();
+    const pollInterval = 2_000;
+
+    while (Date.now() - startTime < pollTimeoutMs) {
+      const state = await this.requestV2<ExtraPlayingTimeState>(
+        "GET",
+        `/v3/actions/device/fetchExtraPlayingTimeState?deviceId=${encodeURIComponent(deviceId)}`,
+      );
+      onProgress?.("poll", state);
+
+      if (state.status === "SUCCESS") {
+        return {
+          success: true,
+          extendedPlayingTime: null,
+          extraPlayingTime: state.ownedDevice?.device?.extraPlayingTime ?? null,
+        };
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, pollInterval));
+    }
+
+    return { success: false, extendedPlayingTime: null, extraPlayingTime: null };
   }
 }
+
+type ExtraPlayingTimeState = {
+  deviceId: string;
+  status: string;
+  ownedDevice?: {
+    device?: {
+      extraPlayingTime?: ExtraPlayingTimeInfo | null;
+    };
+  };
+  extendedPlayingTime?: number;
+  updatedAt: number;
+};
+
+type ExtraPlayingTimeInfo = {
+  inOneDay?: { duration: number; isInfinity: boolean } | null;
+  bedtime?: { endTime: { hour: number; minute: number } } | null;
+  expiresAt?: number;
+};
+
+export type ExtraPlayingTimeResult = {
+  success: boolean;
+  extendedPlayingTime: number | null;
+  extraPlayingTime: ExtraPlayingTimeInfo | null;
+};
 
 /**
  * 環境変数からクライアントを生成
