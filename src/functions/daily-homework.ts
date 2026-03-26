@@ -61,13 +61,23 @@ export async function getTodayHomework(spreadsheetId: string): Promise<DailyHome
 const TEXTBOOK_SHEET = "もらったテキスト";
 
 /** タスクを完了にする（子供の宿題 + もらったテキストの両方を更新） */
-export async function completeTask(spreadsheetId: string, task: HomeworkTask): Promise<void> {
+export async function completeTask(
+  spreadsheetId: string,
+  task: HomeworkTask,
+  note?: string,
+): Promise<void> {
   const now = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
 
   // 「子供の宿題」シートを完了に
-  await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${task.rowIndex}:H${task.rowIndex}`, [
-    ["完了", now],
-  ]);
+  if (note) {
+    await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${task.rowIndex}:I${task.rowIndex}`, [
+      ["完了", now, note],
+    ]);
+  } else {
+    await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${task.rowIndex}:H${task.rowIndex}`, [
+      ["完了", now],
+    ]);
+  }
 
   // 「もらったテキスト」シートの該当行も完了に
   const textbookRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:J`);

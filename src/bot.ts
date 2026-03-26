@@ -91,6 +91,13 @@ const taskCompleteCommand = new SlashCommandBuilder()
     option.setName("内容").setDescription("完了にするタスク（自然文OK）").setRequired(true),
   );
 
+const taskSkipCommand = new SlashCommandBuilder()
+  .setName("タスクスキップ")
+  .setDescription("【親専用】タスクをスキップ（完了扱い+ポイント付与）する")
+  .addStringOption((option) =>
+    option.setName("内容").setDescription("スキップするタスク（自然文OK）").setRequired(true),
+  );
+
 const pendingCheckCommand = new SlashCommandBuilder()
   .setName("ペンディング確認")
   .setDescription("【親専用】AI判断保留の報告一覧を確認する");
@@ -101,6 +108,7 @@ const commands = [
   pointUseCommand,
   pointGrantCommand,
   taskCompleteCommand,
+  taskSkipCommand,
   pendingCheckCommand,
   debugCommandDef,
 ];
@@ -288,6 +296,79 @@ export async function startBot(): Promise<void> {
       if (idx >= 0) pendingJudgments.splice(idx, 1);
 
       await interaction.editReply(`✅ ${target.subject} ${target.partName} を完了にしました`);
+      return;
+    }
+
+    if (interaction.commandName === "タスクスキップ") {
+      if (!isParent(userId)) {
+        await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
+        return;
+      }
+      await interaction.deferReply();
+      const content = interaction.options.getString("内容", true);
+
+      const homework = await getTodayHomework(spreadsheetId);
+      const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+      const remaining = allTasks.filter((t) => t.status !== "完了");
+
+      if (remaining.length === 0) {
+        await interaction.editReply("今日のタスクは全て完了済みです");
+        return;
+      }
+
+      const analyzer = new GeminiAnalyzer();
+      const remainingNames = remaining.map((t) => `${t.subject}: ${t.partName}`);
+      const parsed = await analyzer.parseHomeworkReport(content, remainingNames);
+
+      let target: HomeworkTask | undefined;
+      if (parsed.matchedTasks.length > 0) {
+        target = remaining.find(
+          (t) =>
+            t.partName === parsed.matchedTasks[0] ||
+            `${t.subject}: ${t.partName}` === parsed.matchedTasks[0] ||
+            parsed.matchedTasks[0].endsWith(t.partName),
+        );
+      }
+      if (!target && parsed.subject) {
+        target = remaining.find((t) => t.subject === parsed.subject);
+      }
+
+      if (!target) {
+        const taskList = remaining.map((t) => `  - ${t.subject}: ${t.partName}`).join("\n");
+        await interaction.editReply(
+          `該当するタスクが見つかりませんでした。\n\n残タスク:\n${taskList}`,
+        );
+        return;
+      }
+
+      await completeTask(spreadsheetId, target, "親スキップ");
+
+      // ポイント付与
+      const updatedHomework = await getTodayHomework(spreadsheetId);
+      const mustDone = updatedHomework.must.filter((t) => t.status === "完了").length;
+      const mustTotal = updatedHomework.must.length;
+      const allMustCompleted = mustDone === mustTotal && mustTotal > 0;
+
+      const rewards: string[] = [];
+      if (target.priority === "normal" || target.priority === "bonus") {
+        const reward = await processRewardForCompletion(
+          spreadsheetId,
+          target.priority,
+          false,
+          target.subject,
+          target.partName,
+        );
+        if (reward) rewards.push(`+${reward.points}pt (${reward.type})`);
+      }
+      if (allMustCompleted) {
+        const reward = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
+        if (reward) rewards.push(`+${reward.points}pt (${reward.type})`);
+      }
+
+      const rewardMsg = rewards.length > 0 ? `\nポイント付与: ${rewards.join(", ")}` : "";
+      await interaction.editReply(
+        `⏭️ ${target.subject} ${target.partName} をスキップしました${rewardMsg}`,
+      );
       return;
     }
 
