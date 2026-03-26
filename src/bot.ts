@@ -500,9 +500,53 @@ export async function startBot(): Promise<void> {
     }
   }
 
+  // ---- メンション応答 ----
+  const { ChatResponder } = await import("./functions/chat.js");
+  const chatResponder = new ChatResponder();
+
   // メッセージ受信
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot) return;
+
+    // チャット応答
+    const isMentioned = message.mentions.has(client.user!);
+    const isReplyToBot =
+      message.reference?.messageId &&
+      (await message.channel.messages.fetch(message.reference.messageId).catch(() => null))?.author
+        ?.id === client.user!.id;
+
+    // メンション or Botへの返信 → 確定応答
+    if (isMentioned || isReplyToBot) {
+      const text = message.content.replace(/<@!?\d+>/g, "").trim();
+      if (!text) return;
+
+      try {
+        const reply = await chatResponder.reply(message.author.id, text);
+        await message.reply(reply);
+      } catch (err) {
+        console.error("チャット応答エラー:", err);
+        await message.reply("...今ちょっと電波悪いわ、もう1回言ってくれ🎤");
+      }
+      return;
+    }
+
+    // 直近5分以内に会話中 → LLMが関連性を判断して応答
+    if (chatResponder.shouldAutoReply(message.author.id)) {
+      const text = message.content.replace(/<@!?\d+>/g, "").trim();
+      if (text) {
+        try {
+          const reply = await chatResponder.tryReply(message.author.id, text);
+          if (reply) {
+            await message.reply(reply);
+            return;
+          }
+        } catch (err) {
+          console.error("チャット自動応答エラー:", err);
+        }
+      }
+      // 無関係と判断された場合はフォールスルーして通常処理へ
+    }
+
     if (!isChildChannel(message.channelId)) return;
 
     // 親からのメッセージ → 管理系操作（TODO: テキスト登録、スケジュール等）
