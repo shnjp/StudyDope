@@ -48,7 +48,15 @@ const pointUseCommand = new SlashCommandBuilder()
   .setName("ポイント使う")
   .setDescription("ポイントを使ってSwitchの時間を延長する")
   .addIntegerOption((option) =>
-    option.setName("分数").setDescription("使用するポイント（分数）").setRequired(true),
+    option
+      .setName("分数")
+      .setDescription("使用するポイント（分数）")
+      .setRequired(true)
+      .addChoices(
+        { name: "5分（5pt）", value: 5 },
+        { name: "15分（15pt）", value: 15 },
+        { name: "30分（30pt）", value: 30 },
+      ),
   );
 
 const pointGrantCommand = new SlashCommandBuilder()
@@ -176,10 +184,17 @@ export async function startBot(): Promise<void> {
           );
           return;
         }
-        await switchClient.addExtraPlayingTime(devices[0].deviceId, minutes);
-        await interaction.editReply(
-          `YO！スイッチ解放完了！${minutes}分間フルでエンジョイしな🎮🔥\n残高: ${result.newBalance}pt、また稼いでこいよ💪`,
-        );
+        await interaction.editReply(`${minutes}pt使って、スイッチ解放かけるぜ🎮 ちょい待ちな...`);
+        const switchResult = await switchClient.addExtraPlayingTime(devices[0].deviceId, minutes);
+        if (switchResult.success) {
+          await interaction.editReply(
+            `YO！スイッチ解放完了！${minutes}分間フルでエンジョイしな🎮🔥\n残高: ${result.newBalance}pt、また稼いでこいよ💪`,
+          );
+        } else {
+          await interaction.editReply(
+            `${minutes}pt使ったぜ！残高: ${result.newBalance}pt\n\nSwitchへの反映に時間かかってるけど、もうすぐ解放されるはずだぜ⏳`,
+          );
+        }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         console.error("Switch制御エラー:", errMsg);
