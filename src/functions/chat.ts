@@ -1,9 +1,13 @@
 /**
  * ドープ師匠のチャット応答機能
  *
- * メンション or 直近5分以内の会話継続でAI応答。
- * 勉強の質問は丁寧に、雑談はラッパー口調で返す。
- * 会話コンテキストは1時間保持、自動応答は最後のやりとりから5分以内のみ。
+ * メッセージ処理全体のフロー・優先順位は docs/discord-spec.md「メッセージ処理フロー」を参照。
+ *
+ * このモジュールはチャット応答（#8, #9）を担当:
+ * - メンション or Botへの返信 → 確定応答（reply）
+ * - 5分以内のアクティブ会話 → LLM関連性判定で応答（tryReply）
+ * - LLM分類: isRelevant（会話の続きか）+ isStudy（勉強質問か）
+ * - 勉強質問 → Gemini Flash で丁寧に / 雑談 → Flash Lite でラッパー口調
  */
 
 import { GoogleGenerativeAI } from "@google/generative-ai";

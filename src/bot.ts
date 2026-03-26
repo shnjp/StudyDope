@@ -84,11 +84,24 @@ const debugCommandDef = new SlashCommandBuilder()
       ),
   );
 
+const taskCompleteCommand = new SlashCommandBuilder()
+  .setName("タスク完了")
+  .setDescription("【親専用】タスクを完了にする")
+  .addStringOption((option) =>
+    option.setName("内容").setDescription("完了にするタスク（自然文OK）").setRequired(true),
+  );
+
+const pendingCheckCommand = new SlashCommandBuilder()
+  .setName("ペンディング確認")
+  .setDescription("【親専用】AI判断保留の報告一覧を確認する");
+
 const commands = [
   todayTaskCommand,
   pointCheckCommand,
   pointUseCommand,
   pointGrantCommand,
+  taskCompleteCommand,
+  pendingCheckCommand,
   debugCommandDef,
 ];
 
@@ -223,6 +236,89 @@ export async function startBot(): Promise<void> {
       return;
     }
 
+    if (interaction.commandName === "タスク完了") {
+      if (!isParent(userId)) {
+        await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
+        return;
+      }
+      await interaction.deferReply();
+      const content = interaction.options.getString("内容", true);
+
+      const homework = await getTodayHomework(spreadsheetId);
+      const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+      const remaining = allTasks.filter((t) => t.status !== "完了");
+
+      if (remaining.length === 0) {
+        await interaction.editReply("今日のタスクは全て完了済みです");
+        return;
+      }
+
+      // LLMでタスクを特定
+      const analyzer = new GeminiAnalyzer();
+      const remainingNames = remaining.map((t) => `${t.subject}: ${t.partName}`);
+      const parsed = await analyzer.parseHomeworkReport(content, remainingNames);
+
+      let target: HomeworkTask | undefined;
+      if (parsed.matchedTasks.length > 0) {
+        target = remaining.find(
+          (t) =>
+            t.partName === parsed.matchedTasks[0] ||
+            `${t.subject}: ${t.partName}` === parsed.matchedTasks[0] ||
+            parsed.matchedTasks[0].endsWith(t.partName),
+        );
+      }
+      if (!target && parsed.subject) {
+        target = remaining.find((t) => t.subject === parsed.subject);
+      }
+
+      if (!target) {
+        const taskList = remaining.map((t) => `  - ${t.subject}: ${t.partName}`).join("\n");
+        await interaction.editReply(
+          `該当するタスクが見つかりませんでした。\n\n残タスク:\n${taskList}`,
+        );
+        return;
+      }
+
+      await completeTask(spreadsheetId, target);
+
+      // pendingJudgmentsから該当を削除
+      const idx = pendingJudgments.findIndex((p) =>
+        p.remainingTasks.some((t) => t.includes(target.partName)),
+      );
+      if (idx >= 0) pendingJudgments.splice(idx, 1);
+
+      await interaction.editReply(`✅ ${target.subject} ${target.partName} を完了にしました`);
+      return;
+    }
+
+    if (interaction.commandName === "ペンディング確認") {
+      if (!isParent(userId)) {
+        await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
+        return;
+      }
+
+      if (pendingJudgments.length === 0) {
+        await interaction.reply({ content: "保留中の報告はありません ✅", ephemeral: true });
+        return;
+      }
+
+      const lines = ["📋 **AI判断保留の完了報告**\n"];
+      for (let i = 0; i < pendingJudgments.length; i++) {
+        const p = pendingJudgments[i];
+        const age = Math.round((Date.now() - p.timestamp) / 60_000);
+        lines.push(`**#${i + 1}** (${age}分前)`);
+        lines.push(`  メッセージ: 「${p.text}」`);
+        lines.push(`  写真: ${p.imageUrls.length}枚`);
+        lines.push(
+          `  残タスク: ${p.remainingTasks.slice(0, 5).join(", ")}${p.remainingTasks.length > 5 ? " ..." : ""}`,
+        );
+        lines.push("");
+      }
+      lines.push("`/タスク完了 [タスク名]` で完了にできます");
+      await interaction.reply({ content: lines.join("\n"), ephemeral: true });
+      return;
+    }
+
     if (interaction.commandName === "debug") {
       if (!isParent(userId)) {
         await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
@@ -273,10 +369,14 @@ export async function startBot(): Promise<void> {
 
   /** 完了報告を処理する共通関数 */
   async function processCompletionReport(
-    channel: { send: (content: string) => Promise<unknown> },
+    message: {
+      reply: (content: string) => Promise<unknown>;
+      channel: { send: (content: string) => Promise<unknown> };
+    },
     text: string,
     imageUrls: string[],
   ) {
+    const channel = message.channel;
     const homework = await getTodayHomework(spreadsheetId);
     const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
     const remaining = allTasks.filter((t) => t.status !== "完了");
@@ -286,10 +386,9 @@ export async function startBot(): Promise<void> {
     if (remaining.length === 0) {
       const upcoming = await getUpcomingTasks(spreadsheetId);
       if (upcoming.length === 0) {
-        await channel.send("今日のミッションはもう全部クリア済みだ👊 先のタスクもないぜ！");
+        await message.reply("今日のミッションはもう全部クリア済みだ👊 先のタスクもないぜ！");
         return;
       }
-      // 先取りモードで処理を続行
       remaining.push(...upcoming);
       isEarlyCompletion = true;
     }
@@ -301,13 +400,13 @@ export async function startBot(): Promise<void> {
 
     if (parsed.unclear) {
       const remainingList = remaining.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
-      await channel.send(
+      await message.reply(
         `写真受け取ったぜ📸\nどの科目の写真か教えてくれ👇\n${isEarlyCompletion ? "先取りできるタスク" : "今日残ってるの"}はこれだぜ:\n\n${remainingList}`,
       );
       return;
     }
 
-    // マッチしたタスクを収集（「科目: パート名」形式でもパート名のみでもマッチ）
+    // マッチしたタスクを収集
     let toComplete: HomeworkTask[] = [];
     for (const taskName of parsed.matchedTasks) {
       const matched = remaining.find(
@@ -319,7 +418,6 @@ export async function startBot(): Promise<void> {
       if (matched && !toComplete.includes(matched)) toComplete.push(matched);
     }
 
-    // AI が matchedTasks を返したがマッチしない場合、科目で fallback
     if (toComplete.length === 0 && parsed.subject) {
       toComplete = remaining.filter((t) => t.subject === parsed.subject);
     }
@@ -348,17 +446,46 @@ export async function startBot(): Promise<void> {
       }
     }
 
+    // 判断つかない → 親にDM通知してpending
     if (toComplete.length === 0) {
-      const remainingList = remaining.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
-      await channel.send(
-        `写真受け取ったぜ📸\nうーん、どのタスクかわからなかった…教えてくれ👇\n\n${remainingList}`,
+      await message.reply(
+        "写真受け取ったぜ📸\nちょっと師匠にはどのタスクかわからなかった…親に確認しとくから待っててくれ🙏",
       );
+      pendingJudgments.push({
+        text,
+        imageUrls,
+        remainingTasks: remainingNames,
+        timestamp: Date.now(),
+      });
+      if (parentUserId) {
+        try {
+          const parentUser = await client.users.fetch(parentUserId);
+          const taskList = remainingNames.map((t) => `  - ${t}`).join("\n");
+          await parentUser.send(
+            `📋 AI判断保留の完了報告\n\n子供のメッセージ: 「${text}」\n写真: ${imageUrls.join("\n")}\n\n残タスク:\n${taskList}\n\n\`/タスク完了 [タスク名]\` で完了にできます。\n\`/ペンディング確認\` で一覧を確認できます。`,
+          );
+        } catch (err) {
+          console.error("親へのDM送信エラー:", err);
+        }
+      }
       return;
     }
 
-    await channel.send("写真受け取ったぜ📸 チェック中...");
+    // 複数タスクに該当 → 最初の1件だけ処理 + 1個ずつ促す
+    if (toComplete.length > 1) {
+      const first = toComplete[0];
+      const rest = toComplete.slice(1);
+      toComplete = [first];
+      const restList = rest.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
+      // 完了処理後にメッセージを追加で送る
+      await message.reply(
+        `写真受け取ったぜ📸 まず **${first.subject} ${first.partName}** をチェックするぜ！\n\n残りは1個ずつ写真を送ってくれよな👇\n${restList}`,
+      );
+    } else {
+      await message.reply("写真受け取ったぜ📸 チェック中...");
+    }
 
-    // 写真の AI 解析（必須 — 写真で実際にやった証拠を確認する）
+    // 写真の AI 解析
     const errorTasks: string[] = [];
     let hasCopyingSuspicion = false;
     const images: ImageInput[] = imageUrls.map((url) => ({ type: "url" as const, url }));
@@ -369,7 +496,6 @@ export async function startBot(): Promise<void> {
         `この写真は子供の宿題です。\n\n以下のタスクが完了しているか、写真を見て判定してください:\n${taskListForPrompt}\n\ncompletedはタスクが実際に取り組まれている証拠が写真に写っている場合のみtrueにしてください。`,
       );
 
-      // AIが completed: true と判定したタスクだけ残す
       const verified: HomeworkTask[] = [];
       for (const aiTask of analysis.tasks) {
         const matched = toComplete.find((t) => t.partName === aiTask.partName);
@@ -380,7 +506,6 @@ export async function startBot(): Promise<void> {
         if (aiTask.suspectedCopying) hasCopyingSuspicion = true;
       }
 
-      // AI が1つも verified しなかった場合、テキスト特定分をそのまま完了にする（フォールバック）
       if (verified.length > 0) {
         toComplete = verified;
       }
@@ -426,17 +551,8 @@ export async function startBot(): Promise<void> {
       lines.push("🚀 先取りクリア！予定日より前に片付けたな、やるじゃねーか！");
       lines.push("");
     }
-    if (toComplete.length === 1) {
-      const dateNote = isEarlyCompletion ? ` (予定: ${toComplete[0].date})` : "";
-      lines.push(`${toComplete[0].subject} ${toComplete[0].partName}${dateNote} ── CONFIRMED！💪`);
-    } else {
-      const subjects = [...new Set(toComplete.map((t) => t.subject))];
-      lines.push(`${subjects.join("・")}の以下をクリアにしたぜ💪`);
-      for (const t of toComplete) {
-        const dateNote = isEarlyCompletion ? ` (予定: ${t.date})` : "";
-        lines.push(`  ✅ ${t.partName}${dateNote}`);
-      }
-    }
+    const dateNote = isEarlyCompletion ? ` (予定: ${toComplete[0].date})` : "";
+    lines.push(`${toComplete[0].subject} ${toComplete[0].partName}${dateNote} ── CONFIRMED！💪`);
 
     if (errorTasks.length > 0) {
       lines.push("");
@@ -500,28 +616,92 @@ export async function startBot(): Promise<void> {
     }
   }
 
-  // ---- メンション応答 ----
+  // ---- チャット応答 ----
   const { ChatResponder } = await import("./functions/chat.js");
   const chatResponder = new ChatResponder();
 
-  // メッセージ受信
+  // ---- AI判断保留の報告（親に確認を依頼するpending） ----
+  type PendingJudgment = {
+    text: string;
+    imageUrls: string[];
+    remainingTasks: string[];
+    timestamp: number;
+  };
+  const pendingJudgments: PendingJudgment[] = [];
+
+  /**
+   * メッセージ処理フロー
+   * 優先順位は docs/discord-spec.md「メッセージ処理フロー」を参照
+   */
   client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot) return;
 
-    // チャット応答
+    const userId = message.author.id;
+    const inChildChannel = isChildChannel(message.channelId);
+    const isChild = !isParent(userId) && inChildChannel; // 子供CHにいる非親ユーザー
+    const imageAttachments = [...message.attachments.values()].filter((a) =>
+      a.contentType?.startsWith("image/"),
+    );
+    const text = message.content.replace(/<@!?\d+>/g, "").trim();
+    const rawText = message.content.trim();
+    const hasImage = imageAttachments.length > 0;
+    const imageUrls = imageAttachments.map((a) => a.url);
+
+    // ---- #1, #2: 子供CH + 子供 + 写真あり → 完了報告 ----
+    if (inChildChannel && isChild && hasImage) {
+      if (text) {
+        // #1: 写真+テキスト → 完了報告フロー
+        pendingReports.delete(message.channelId);
+        await processCompletionReport(message, text, imageUrls);
+      } else {
+        // #2: 写真のみ → 「どの科目？」と聞き返す
+        pendingReports.set(message.channelId, { imageUrls, timestamp: Date.now() });
+        await message.reply(
+          "写真受け取ったぜ📸\nでもどの科目の写真か教えてくれ👇\n例: 「算数おわった」「理科デイリーステップやった」",
+        );
+      }
+      return;
+    }
+
+    // ---- #3: 子供CH + 子供 + テキストのみ + pending写真あり → 完了報告 ----
+    if (inChildChannel && isChild && !hasImage && rawText) {
+      const pending = pendingReports.get(message.channelId);
+      if (pending && Date.now() - pending.timestamp < PENDING_TIMEOUT_MS) {
+        pendingReports.delete(message.channelId);
+        await processCompletionReport(message, rawText, pending.imageUrls);
+        return;
+      }
+    }
+
+    // ---- #4: 子供CH + 子供 + テキストのみ + 完了報告っぽい → 写真を促す ----
+    if (inChildChannel && isChild && !hasImage && rawText) {
+      const completionPattern =
+        /おわ[っ]?た|終わ[っ]?た|やった|できた|おわり|終わり|完了|クリア|やり終|全部|ぜんぶ/;
+      if (completionPattern.test(rawText)) {
+        await message.reply(
+          "おっ、終わったか！💪\n写真も一緒に送ってくれよな📸 確認してポイントつけるからさ！",
+        );
+        return;
+      }
+    }
+
+    // ---- #5: 子供CH + 親 + 写真あり → テキスト登録等（TODO） ----
+    // if (inChildChannel && isParent(userId) && hasImage) { ... }
+
+    // ---- #6: 子供CH + 第三者 → 無視（メンション時のみ#8へ） ----
+    // （#8で処理されるのでここでは何もしない）
+
+    // ---- #8: メンション or Botへの返信 → チャット応答 ----
     const isMentioned = message.mentions.has(client.user!);
     const isReplyToBot =
       message.reference?.messageId &&
       (await message.channel.messages.fetch(message.reference.messageId).catch(() => null))?.author
         ?.id === client.user!.id;
 
-    // メンション or Botへの返信 → 確定応答
     if (isMentioned || isReplyToBot) {
-      const text = message.content.replace(/<@!?\d+>/g, "").trim();
       if (!text) return;
-
       try {
-        const reply = await chatResponder.reply(message.author.id, text);
+        const reply = await chatResponder.reply(userId, text);
         await message.reply(reply);
       } catch (err) {
         console.error("チャット応答エラー:", err);
@@ -530,65 +710,20 @@ export async function startBot(): Promise<void> {
       return;
     }
 
-    // 直近5分以内に会話中 → LLMが関連性を判断して応答
-    if (chatResponder.shouldAutoReply(message.author.id)) {
-      const text = message.content.replace(/<@!?\d+>/g, "").trim();
-      if (text) {
-        try {
-          const reply = await chatResponder.tryReply(message.author.id, text);
-          if (reply) {
-            await message.reply(reply);
-            return;
-          }
-        } catch (err) {
-          console.error("チャット自動応答エラー:", err);
+    // ---- #9: 5分以内のアクティブ会話 → LLM関連性判定 ----
+    if (text && chatResponder.shouldAutoReply(userId)) {
+      try {
+        const reply = await chatResponder.tryReply(userId, text);
+        if (reply) {
+          await message.reply(reply);
+          return;
         }
+      } catch (err) {
+        console.error("チャット自動応答エラー:", err);
       }
-      // 無関係と判断された場合はフォールスルーして通常処理へ
     }
 
-    if (!isChildChannel(message.channelId)) return;
-
-    // 親からのメッセージ → 管理系操作（TODO: テキスト登録、スケジュール等）
-    if (isParent(message.author.id)) {
-      return;
-    }
-
-    const imageAttachments = [...message.attachments.values()].filter((a) =>
-      a.contentType?.startsWith("image/"),
-    );
-    const text = message.content.trim();
-    const hasImage = imageAttachments.length > 0;
-
-    // 写真あり + テキストあり → そのまま完了報告処理
-    if (hasImage && text) {
-      pendingReports.delete(message.channelId);
-      const imageUrls = imageAttachments.map((a) => a.url);
-      await processCompletionReport(message.channel, text, imageUrls);
-      return;
-    }
-
-    // 写真あり + テキストなし → pending に保存して聞き返す
-    if (hasImage && !text) {
-      pendingReports.set(message.channelId, {
-        imageUrls: imageAttachments.map((a) => a.url),
-        timestamp: Date.now(),
-      });
-      await message.reply(
-        "写真受け取ったぜ📸\nでもどの科目の写真か教えてくれ👇\n例: 「算数おわった」「理科デイリーステップやった」",
-      );
-      return;
-    }
-
-    // テキストのみ → pending があれば紐づけて処理
-    if (!hasImage && text) {
-      const pending = pendingReports.get(message.channelId);
-      if (pending && Date.now() - pending.timestamp < PENDING_TIMEOUT_MS) {
-        pendingReports.delete(message.channelId);
-        await processCompletionReport(message.channel, text, pending.imageUrls);
-      }
-      // pending がなければ無視（通常の会話）
-    }
+    // ---- #10: それ以外 → 無視 ----
   });
 
   await client.login(token);
