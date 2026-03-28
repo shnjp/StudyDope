@@ -14,8 +14,6 @@ function makeTask(
 ): TextbookRow {
   return {
     textbookId: "510-05",
-    textbookName: "テスト用",
-    partNumber: "1",
     estimatedMinutes: 15,
     priority: "must",
     ...overrides,

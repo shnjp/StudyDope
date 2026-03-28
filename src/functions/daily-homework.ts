@@ -84,15 +84,13 @@ export async function completeTask(
     ]);
   }
 
-  // 「もらったテキスト」シートの該当行も完了に
-  const textbookRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:J`);
+  // 「もらったテキスト」シートの該当行も完了に（A:テキスト番号, C:パート名, F:ステータス）
+  const textbookRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:G`);
   for (let i = 1; i < textbookRows.length; i++) {
     const r = textbookRows[i];
-    if (r[0] === task.textbookId && r[4] === task.partName && r[7] !== "完了") {
+    if (r[0] === task.textbookId && r[2] === task.partName && r[5] !== "完了") {
       const sheetRow = i + 1;
-      await writeSheet(spreadsheetId, `${TEXTBOOK_SHEET}!H${sheetRow}:I${sheetRow}`, [
-        ["完了", now],
-      ]);
+      await writeSheet(spreadsheetId, `${TEXTBOOK_SHEET}!F${sheetRow}`, [["完了"]]);
       break;
     }
   }
@@ -160,14 +158,12 @@ export async function completeTaskEarly(spreadsheetId: string, task: HomeworkTas
   ]);
 
   // 「もらったテキスト」シートの該当行も完了に
-  const textbookRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:J`);
+  const textbookRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:G`);
   for (let i = 1; i < textbookRows.length; i++) {
     const r = textbookRows[i];
-    if (r[0] === task.textbookId && r[4] === task.partName && r[7] !== "完了") {
+    if (r[0] === task.textbookId && r[2] === task.partName && r[5] !== "完了") {
       const sheetRow = i + 1;
-      await writeSheet(spreadsheetId, `${TEXTBOOK_SHEET}!H${sheetRow}:I${sheetRow}`, [
-        ["完了", now],
-      ]);
+      await writeSheet(spreadsheetId, `${TEXTBOOK_SHEET}!F${sheetRow}`, [["完了"]]);
       break;
     }
   }

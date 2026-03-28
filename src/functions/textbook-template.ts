@@ -107,8 +107,6 @@ function dNumberToSuffix(dNumber: string): string {
 export type GeneratedTextbookPart = {
   textbookId: string;
   subject: string;
-  textbookName: string;
-  partNumber: string;
   partName: string;
   estimatedMinutes: number;
   priority: "must" | "normal" | "bonus";
@@ -139,15 +137,11 @@ export function generateTextbookParts(
     if (!templates) continue;
 
     const textbookId = `${prefix}-${suffix}`;
-    const textbookName = `デイリーサピックス ${textbookId}`;
 
-    for (let i = 0; i < templates.length; i++) {
-      const t = templates[i];
+    for (const t of templates) {
       parts.push({
         textbookId,
         subject,
-        textbookName,
-        partNumber: String(i + 1),
         partName: t.partName,
         estimatedMinutes: t.estimatedMinutes,
         priority: t.priority,

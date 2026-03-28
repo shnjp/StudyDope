@@ -28,18 +28,15 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
     name: "もらったテキスト",
     headerRanges: [
       {
-        range: "A1:J1",
+        range: "A1:G1",
         headers: [
           "テキスト番号",
           "科目",
-          "テキスト名",
-          "パート番号",
           "パート名",
           "見込み時間（分）",
           "優先度",
           "ステータス",
-          "完了日時",
-          "備考",
+          "解禁日",
         ],
       },
     ],

@@ -11,22 +11,20 @@ export async function writeTextbookParts(
   spreadsheetId: string,
   textbookId: string,
   subject: string,
-  textbookName: string,
+  _textbookName: string,
   parts: TocPart[],
 ): Promise<number> {
-  const rows = parts.map((part, i) => [
-    textbookId, // A: テキスト番号
-    subject, // B: 科目
-    textbookName, // C: テキスト名
-    String(i + 1), // D: パート番号
-    part.name, // E: パート名
-    String(part.estimatedMinutes), // F: 見込み時間（分）
-    part.priority, // G: 優先度
-    "未着手", // H: ステータス
-    "", // I: 完了日時
-    "", // J: 備考
+  // A:テキスト番号, B:科目, C:パート名, D:見込み時間, E:優先度, F:ステータス, G:解禁日
+  const rows = parts.map((part) => [
+    textbookId,
+    subject,
+    part.name,
+    String(part.estimatedMinutes),
+    part.priority,
+    "未着手",
+    "",
   ]);
 
-  await appendSheet(spreadsheetId, `${SHEET_NAME}!A:J`, rows);
+  await appendSheet(spreadsheetId, `${SHEET_NAME}!A:G`, rows);
   return rows.length;
 }

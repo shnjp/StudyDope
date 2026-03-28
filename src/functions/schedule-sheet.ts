@@ -88,11 +88,12 @@ export async function generateAllTextbookParts(
   }
 
   // 既存のテキストパーツを読み取り（重複チェック用）
-  const existingRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:I`);
+  // A:テキスト番号, B:科目, C:パート名
+  const existingRows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:G`);
   const existingKeys = new Set<string>();
   for (let i = 1; i < existingRows.length; i++) {
     const r = existingRows[i];
-    if (r[0] && r[4]) existingKeys.add(`${r[0]}::${r[4]}`);
+    if (r[0] && r[2]) existingKeys.add(`${r[0]}::${r[2]}`);
   }
 
   // 全授業日からテキストパーツを生成（同じDナンバー×科目は最初の1回のみ）
@@ -120,12 +121,10 @@ export async function generateAllTextbookParts(
     return { addedRows: 0, skippedRows: allParts.length };
   }
 
-  // シートに書き込み: A=テキストID, B=科目, C=テキスト名, D=パート番号, E=パート名, F=見込み時間, G=優先度, H=ステータス, I=解禁日
+  // A:テキスト番号, B:科目, C:パート名, D:見込み時間, E:優先度, F:ステータス, G:解禁日
   const rows = newParts.map((p) => [
     p.textbookId,
     p.subject,
-    p.textbookName,
-    p.partNumber,
     p.partName,
     String(p.estimatedMinutes),
     p.priority,
@@ -133,6 +132,6 @@ export async function generateAllTextbookParts(
     p.releaseDate,
   ]);
 
-  await appendSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:I`, rows);
+  await appendSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:G`, rows);
   return { addedRows: newParts.length, skippedRows: allParts.length - newParts.length };
 }

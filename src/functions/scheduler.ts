@@ -11,8 +11,6 @@ const SETTINGS_SHEET = "設定";
 export type TextbookRow = {
   textbookId: string;
   subject: string;
-  textbookName: string;
-  partNumber: string;
   partName: string;
   estimatedMinutes: number;
   priority: "must" | "normal" | "bonus";
@@ -101,22 +99,21 @@ export async function readCalendar(spreadsheetId: string): Promise<CalendarDay[]
 
 /** もらったテキストの全パートを読む */
 export async function readTextbookParts(spreadsheetId: string): Promise<TextbookRow[]> {
-  const rows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:I`);
+  // A:テキスト番号, B:科目, C:パート名, D:見込み時間, E:優先度, F:ステータス, G:解禁日
+  const rows = await readSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:G`);
   const parts: TextbookRow[] = [];
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
     if (!r[0]) continue;
-    const status = r[7] ?? "";
+    const status = r[5] ?? "";
     if (status === "完了") continue; // 完了済みパーツはスケジュール対象外
     parts.push({
       textbookId: r[0],
       subject: r[1] ?? "",
-      textbookName: r[2] ?? "",
-      partNumber: r[3] ?? "",
-      partName: r[4] ?? "",
-      estimatedMinutes: Number.parseInt(r[5], 10) || 0,
-      priority: (r[6] as "must" | "normal" | "bonus") ?? "normal",
-      releaseDate: r[8] ?? undefined,
+      partName: r[2] ?? "",
+      estimatedMinutes: Number.parseInt(r[3], 10) || 0,
+      priority: (r[4] as "must" | "normal" | "bonus") ?? "normal",
+      releaseDate: r[6] ?? undefined,
     });
   }
   return parts;
