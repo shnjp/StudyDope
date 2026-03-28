@@ -74,7 +74,7 @@ export function generateDateRange(startDate: string, endDate: string): string[] 
 
 /** 設定シートから日程タイプ定義を読む */
 export async function readDayTypeLimits(spreadsheetId: string): Promise<Map<string, number>> {
-  const rows = await readSheet(spreadsheetId, `${SETTINGS_SHEET}!A14:C18`);
+  const rows = await readSheet(spreadsheetId, `${SETTINGS_SHEET}!A14:C25`);
   const map = new Map<string, number>();
   for (const row of rows) {
     if (row[0] && row[2]) {
@@ -654,11 +654,38 @@ export async function generateSchedule(
     .sort((a, b) => a.date.localeCompare(b.date));
 
   if (!dryRun) {
-    // 未着手行をクリア
-    for (const row of rowsToClear) {
-      await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!A${row}:I${row}`, [
-        ["", "", "", "", "", "", "", "", ""],
-      ]);
+    // 未着手行を一括クリア（連続行をまとめてバッチ化）
+    if (rowsToClear.length > 0) {
+      // 連続する行をグループ化して一括writeSheet
+      rowsToClear.sort((a, b) => a - b);
+      let batchStart = rowsToClear[0];
+      let batchEnd = rowsToClear[0];
+      const batches: [number, number][] = [];
+      for (let i = 1; i < rowsToClear.length; i++) {
+        if (rowsToClear[i] === batchEnd + 1) {
+          batchEnd = rowsToClear[i];
+        } else {
+          batches.push([batchStart, batchEnd]);
+          batchStart = rowsToClear[i];
+          batchEnd = rowsToClear[i];
+        }
+      }
+      batches.push([batchStart, batchEnd]);
+
+      for (const [start, end] of batches) {
+        const emptyRows = Array.from({ length: end - start + 1 }, () => [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+        ]);
+        await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!A${start}:I${end}`, emptyRows);
+      }
     }
 
     // 新しい行を追記
