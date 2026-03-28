@@ -253,7 +253,7 @@ export async function startBot(): Promise<void> {
       const content = interaction.options.getString("内容", true);
 
       const homework = await getTodayHomework(spreadsheetId);
-      const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+      const allTasks = [...homework.must, ...homework.normal, ...homework.bonus, ...homework.bigup];
       const remaining = allTasks.filter((t) => t.status !== "完了");
 
       if (remaining.length === 0) {
@@ -308,7 +308,7 @@ export async function startBot(): Promise<void> {
       const content = interaction.options.getString("内容", true);
 
       const homework = await getTodayHomework(spreadsheetId);
-      const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+      const allTasks = [...homework.must, ...homework.normal, ...homework.bonus, ...homework.bigup];
       const remaining = allTasks.filter((t) => t.status !== "完了");
 
       if (remaining.length === 0) {
@@ -357,6 +357,18 @@ export async function startBot(): Promise<void> {
           false,
           target.subject,
           target.partName,
+        );
+        if (reward) rewards.push(`+${reward.points}pt (${reward.type})`);
+      } else if (target.priority === "bigup") {
+        const origMatch = (target as { note?: string }).note?.match(/BIGUP\(元(normal|bonus)\)/);
+        const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
+        const reward = await processRewardForCompletion(
+          spreadsheetId,
+          "bigup",
+          false,
+          target.subject,
+          target.partName,
+          origPriority,
         );
         if (reward) rewards.push(`+${reward.points}pt (${reward.type})`);
       }
@@ -459,7 +471,7 @@ export async function startBot(): Promise<void> {
   ) {
     const channel = message.channel;
     const homework = await getTodayHomework(spreadsheetId);
-    const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+    const allTasks = [...homework.must, ...homework.normal, ...homework.bonus, ...homework.bigup];
     const remaining = allTasks.filter((t) => t.status !== "完了");
     let isEarlyCompletion = false;
 
@@ -658,6 +670,19 @@ export async function startBot(): Promise<void> {
           false,
           task.subject,
           task.partName,
+        );
+        if (reward) rewards.push(reward);
+      } else if (task.priority === "bigup") {
+        // 備考からBIGUP元の優先度を抽出
+        const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)\)/);
+        const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
+        const reward = await processRewardForCompletion(
+          spreadsheetId,
+          "bigup",
+          false,
+          task.subject,
+          task.partName,
+          origPriority,
         );
         if (reward) rewards.push(reward);
       }

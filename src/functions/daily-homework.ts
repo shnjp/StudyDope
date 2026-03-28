@@ -10,8 +10,9 @@ export type HomeworkTask = {
   textbookId: string;
   partName: string;
   estimatedMinutes: number;
-  priority: "must" | "normal" | "bonus";
+  priority: "must" | "normal" | "bonus" | "bigup";
   status: string; // 未着手 / 完了
+  note?: string; // 備考列（BIGUP元優先度等）
 };
 
 export type DailyHomework = {
@@ -19,6 +20,7 @@ export type DailyHomework = {
   must: HomeworkTask[];
   normal: HomeworkTask[];
   bonus: HomeworkTask[];
+  bigup: HomeworkTask[];
 };
 
 /** 指定日の宿題を取得 */
@@ -30,6 +32,7 @@ export async function getHomeworkForDate(
   const must: HomeworkTask[] = [];
   const normal: HomeworkTask[] = [];
   const bonus: HomeworkTask[] = [];
+  const bigup: HomeworkTask[] = [];
 
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
@@ -41,15 +44,17 @@ export async function getHomeworkForDate(
       textbookId: r[2] ?? "",
       partName: r[3] ?? "",
       estimatedMinutes: Number.parseInt(r[4], 10) || 0,
-      priority: (r[5] as "must" | "normal" | "bonus") ?? "normal",
+      priority: (r[5] as HomeworkTask["priority"]) ?? "normal",
       status: r[6] ?? "未着手",
+      note: r[8] ?? "",
     };
     if (task.priority === "must") must.push(task);
     else if (task.priority === "normal") normal.push(task);
+    else if (task.priority === "bigup") bigup.push(task);
     else bonus.push(task);
   }
 
-  return { date, must, normal, bonus };
+  return { date, must, normal, bonus, bigup };
 }
 
 /** 今日の宿題を取得 */
@@ -168,7 +173,7 @@ export async function completeTaskEarly(spreadsheetId: string, task: HomeworkTas
   }
 }
 
-/** 前日のマスト未完了タスクを当日に繰り越す */
+/** 前日の未完了タスクを繰り越す（must→繰越、normal/bonus→BIGUP化） */
 export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<HomeworkTask[]> {
   const today = new Date();
   const yesterday = new Date(today);
@@ -176,37 +181,89 @@ export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<H
   const yesterdayStr = formatLocalDate(yesterday);
   const todayStr = formatLocalDate(today);
 
-  // 前日の未完了マストタスクを取得
   const yesterdayHomework = await getHomeworkForDate(spreadsheetId, yesterdayStr);
-  const unfinishedMust = yesterdayHomework.must.filter((t) => t.status !== "完了");
-  if (unfinishedMust.length === 0) return [];
-
-  // 当日の既存タスクを取得（重複チェック用）
   const todayHomework = await getHomeworkForDate(spreadsheetId, todayStr);
   const todayKeys = new Set(
-    [...todayHomework.must, ...todayHomework.normal, ...todayHomework.bonus].map(
-      (t) => `${t.textbookId}::${t.partName}`,
-    ),
+    [
+      ...todayHomework.must,
+      ...todayHomework.normal,
+      ...todayHomework.bonus,
+      ...todayHomework.bigup,
+    ].map((t) => `${t.textbookId}::${t.partName}`),
   );
 
-  // 重複しないタスクだけ繰り越す
-  const toCarry = unfinishedMust.filter((t) => !todayKeys.has(`${t.textbookId}::${t.partName}`));
-  if (toCarry.length === 0) return [];
+  const rows: string[][] = [];
+  const carried: HomeworkTask[] = [];
 
-  const rows = toCarry.map((t) => [
-    todayStr,
-    t.subject,
-    t.textbookId,
-    t.partName,
-    String(t.estimatedMinutes),
-    "must",
-    "未着手",
-    "",
-    "前日繰越",
-  ]);
+  // must未完了 → 翌日にmustとして繰越
+  const unfinishedMust = yesterdayHomework.must.filter((t) => t.status !== "完了");
+  for (const t of unfinishedMust) {
+    if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
+    rows.push([
+      todayStr,
+      t.subject,
+      t.textbookId,
+      t.partName,
+      String(t.estimatedMinutes),
+      "must",
+      "未着手",
+      "",
+      "前日繰越",
+    ]);
+    carried.push(t);
+  }
 
-  await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, rows);
-  return toCarry;
+  // normal/bonus未完了 → BIGUPとして追加（既にBIGUPで存在する場合はスキップ）
+  const unfinishedNormalBonus = [
+    ...yesterdayHomework.normal.filter((t) => t.status !== "完了"),
+    ...yesterdayHomework.bonus.filter((t) => t.status !== "完了"),
+  ];
+  for (const t of unfinishedNormalBonus) {
+    if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
+    rows.push([
+      todayStr,
+      t.subject,
+      t.textbookId,
+      t.partName,
+      String(t.estimatedMinutes),
+      "bigup",
+      "未着手",
+      "",
+      `BIGUP(元${t.priority})`,
+    ]);
+    carried.push(t);
+  }
+
+  // 前日以前の未完了BIGUPタスク → 今日の日付で再追加（永続化）
+  const unfinishedBigup = yesterdayHomework.bigup.filter((t) => t.status !== "完了");
+  for (const t of unfinishedBigup) {
+    if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
+    rows.push([
+      todayStr,
+      t.subject,
+      t.textbookId,
+      t.partName,
+      String(t.estimatedMinutes),
+      "bigup",
+      "未着手",
+      "",
+      t.note ?? "BIGUP",
+    ]);
+    carried.push(t);
+  }
+
+  if (rows.length > 0) {
+    await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, rows);
+  }
+
+  // 新テキストのタスク投入（昨日解禁されたテキスト）
+  const { scheduleNewlyReleasedTextbooks } = await import("./scheduler.js");
+  const newAssignments = await scheduleNewlyReleasedTextbooks(spreadsheetId);
+  if (newAssignments.length > 0) {
+    console.log(`📚 新テキスト ${newAssignments.length}件のタスクを投入しました`);
+  }
+
+  return carried;
 }
 
 // ---- メッセージフォーマット ----
@@ -227,7 +284,7 @@ function progressBar(done: number, total: number): string {
 
 /** 朝の通知用メッセージを生成 */
 export function formatMorningMessage(homework: DailyHomework): string {
-  const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+  const allTasks = [...homework.must, ...homework.normal, ...homework.bonus, ...homework.bigup];
   if (allTasks.length === 0) {
     return "YO！おはよう🎤 今日はミッションなし、REST DAYだ！\nテスト頑張ってこいよ💪";
   }
@@ -271,6 +328,17 @@ export function formatMorningMessage(homework: DailyHomework): string {
     }
   }
 
+  if (homework.bigup.length > 0) {
+    lines.push("");
+    lines.push("🟣 やり残しBIGUP");
+    for (const [subject, tasks] of groupBySubject(homework.bigup)) {
+      lines.push(`  【${subject}】`);
+      for (const t of tasks) {
+        lines.push(`    ・${t.partName} (${t.estimatedMinutes}分)`);
+      }
+    }
+  }
+
   const mustMin = homework.must.reduce((s, t) => s + t.estimatedMinutes, 0);
   const totalMin = allTasks.reduce((s, t) => s + t.estimatedMinutes, 0);
   lines.push("");
@@ -287,7 +355,7 @@ export function formatMorningMessage(homework: DailyHomework): string {
 
 /** 進捗確認用メッセージを生成（完了/未完了を表示） */
 export function formatProgressMessage(homework: DailyHomework): string {
-  const allTasks = [...homework.must, ...homework.normal, ...homework.bonus];
+  const allTasks = [...homework.must, ...homework.normal, ...homework.bonus, ...homework.bigup];
   if (allTasks.length === 0) {
     return "今日はミッションなし、REST DAYだ🎤";
   }
@@ -317,6 +385,12 @@ export function formatProgressMessage(homework: DailyHomework): string {
     lines.push("");
     lines.push("⚪ まだ余裕あるなら");
     for (const t of homework.bonus) lines.push(formatTask(t));
+  }
+
+  if (homework.bigup.length > 0) {
+    lines.push("");
+    lines.push("🟣 やり残しBIGUP");
+    for (const t of homework.bigup) lines.push(formatTask(t));
   }
 
   const mustDone = homework.must.filter((t) => t.status === "完了").length;

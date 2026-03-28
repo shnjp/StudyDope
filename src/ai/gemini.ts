@@ -111,20 +111,31 @@ Multiple textbooks may be included. Return a JSON array, one entry per textbook:
 Only include sections where the child SOLVES PROBLEMS. Exclude all reading material, explanations, encyclopedias, and answer pages.
 
 ### 算数 (510系)
-Extract these as separate parts:
-- デイリーサポート確認編 (must)
-- デイリーサポート実戦編 (normal)
-- Each problem set in the main textbook individually: 総合問題①, 総合問題②, etc. (must)
-- 基礎力トレーニング (must) — daily 1 page × 6 days
-- デイリーチェック (must)
+Multiple booklets per D-number. Extract these as separate parts:
+MUST:
+- デイリーサポート アプローチ解き直し (must) — day after class
+- デイリーサポート確認編A (must) — 1 per day
+- デイリーサポート確認編B (must)
+- デイリーサポート確認編C (must)
+- デイリーサポート確認編D (must)
+- デイリーサピックス①〜⑤（☆1☆2）(must) — ~2 pages/day × 5 days, stars 1-2 only
+- 計算力コンテスト [1][2][3] (must)
+- 基礎力トレーニング (must) — daily 1 page
+- デイリーチェック (must) — before next class
+NORMAL:
+- デイリーサポート復習と演習編①②③ (normal)
+- 計算力コンテスト [4] (normal)
+BONUS:
+- デイリーサピックス☆3問題 (bonus) — star-3 problems from main textbook
+- 入試問題に挑戦・思考力の養成 (bonus)
 EXCLUDE: コトノハ (reading)
 
 ### 国語 (52A/52B系)
 Extract these as separate parts:
 - 漢字の学習 (must) — split across days
 - 言葉ナビ (must) — split across days
-- 知の冒険「確認しよう」(must) — daily task
 - デイリーチェック (must)
+EXCLUDE: 知の冒険 (optional, not always present)
 
 ### 理科 (530系)
 Extract these as separate parts:

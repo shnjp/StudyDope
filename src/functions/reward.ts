@@ -78,10 +78,12 @@ export async function grantPoints(
  */
 export async function processRewardForCompletion(
   spreadsheetId: string,
-  completedPriority: "must" | "normal" | "bonus",
+  completedPriority: "must" | "normal" | "bonus" | "bigup",
   allMustCompleted: boolean,
   subject: string,
   partName: string,
+  /** BIGUP元の優先度（備考から抽出） */
+  originalPriority?: "normal" | "bonus",
 ): Promise<{ points: number; type: string; newBalance: number } | null> {
   const settings = await readRewardSettings(spreadsheetId);
 
@@ -110,6 +112,21 @@ export async function processRewardForCompletion(
         `${subject} ${partName}`,
       );
       return { points: setting.points, type: "普通タスク完了", newBalance: result.newBalance };
+    }
+  }
+
+  // BIGUPタスク完了 → 元の優先度に基づいてポイント付与
+  if (completedPriority === "bigup" && originalPriority) {
+    const condition = originalPriority === "normal" ? "普通タスク完了" : "努力目標タスク完了";
+    const setting = settings.find((s) => s.condition === condition && s.enabled);
+    if (setting) {
+      const result = await grantPoints(
+        spreadsheetId,
+        `BIGUP(${condition})`,
+        setting.points,
+        `${subject} ${partName}`,
+      );
+      return { points: setting.points, type: `BIGUP(${condition})`, newBalance: result.newBalance };
     }
   }
 

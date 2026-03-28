@@ -1,7 +1,7 @@
 import { readSheet, writeSheet } from "./spreadsheet.js";
 
 const SETTINGS_SHEET = "設定";
-const SETTINGS_RANGE = "A3:B10";
+const SETTINGS_RANGE = "A3:B30";
 const SETTINGS_START_ROW = 3; // A3 が最初のキー行
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5分
 
@@ -64,9 +64,14 @@ export async function writeSetting(
   const rows = await readSheet(id, `${SETTINGS_SHEET}!${SETTINGS_RANGE}`);
 
   const rowIndex = rows.findIndex((r) => r[0] === key);
-  if (rowIndex === -1) throw new Error(`設定キー「${key}」が見つかりません`);
-
-  const sheetRow = SETTINGS_START_ROW + rowIndex;
-  await writeSheet(id, `${SETTINGS_SHEET}!B${sheetRow}`, [[value]]);
+  if (rowIndex >= 0) {
+    // 既存キーを更新
+    const sheetRow = SETTINGS_START_ROW + rowIndex;
+    await writeSheet(id, `${SETTINGS_SHEET}!B${sheetRow}`, [[value]]);
+  } else {
+    // 新規キーを追加（既存行の次の空行に書き込む）
+    const nextRow = SETTINGS_START_ROW + rows.length;
+    await writeSheet(id, `${SETTINGS_SHEET}!A${nextRow}:B${nextRow}`, [[key, value]]);
+  }
   invalidateSettingsCache();
 }

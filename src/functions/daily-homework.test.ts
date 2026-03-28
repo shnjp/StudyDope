@@ -32,6 +32,7 @@ function makeHomework(overrides: Partial<DailyHomework> = {}): DailyHomework {
     must: [],
     normal: [],
     bonus: [],
+    bigup: [],
     ...overrides,
   };
 }
