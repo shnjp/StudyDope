@@ -196,7 +196,7 @@ export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<H
   for (const t of unfinishedMust) {
     if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
     rows.push([
-      todayStr,
+      `'${todayStr}`,
       t.subject,
       t.textbookId,
       t.partName,
@@ -217,7 +217,7 @@ export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<H
   for (const t of unfinishedNormalBonus) {
     if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
     rows.push([
-      todayStr,
+      `'${todayStr}`,
       t.subject,
       t.textbookId,
       t.partName,
@@ -235,7 +235,7 @@ export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<H
   for (const t of unfinishedBigup) {
     if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
     rows.push([
-      todayStr,
+      `'${todayStr}`,
       t.subject,
       t.textbookId,
       t.partName,
@@ -257,6 +257,37 @@ export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<H
   const newAssignments = await scheduleNewlyReleasedTextbooks(spreadsheetId);
   if (newAssignments.length > 0) {
     console.log(`📚 新テキスト ${newAssignments.length}件のタスクを投入しました`);
+  }
+
+  // 毎日タスク（テキスト無関係）を今日分として投入
+  const { DAILY_TASKS } = await import("./textbook-template.js");
+  const todayTaskKeys = new Set(
+    [
+      ...todayHomework.must,
+      ...todayHomework.normal,
+      ...todayHomework.bonus,
+      ...todayHomework.bigup,
+    ].map((t) => t.partName),
+  );
+  const dailyRows: string[][] = [];
+  for (const task of DAILY_TASKS) {
+    if (!todayTaskKeys.has(task.partName)) {
+      dailyRows.push([
+        `'${todayStr}`,
+        task.subject,
+        "",
+        task.partName,
+        String(task.estimatedMinutes),
+        task.priority,
+        "未着手",
+        "",
+        "",
+      ]);
+    }
+  }
+  if (dailyRows.length > 0) {
+    await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, dailyRows);
+    console.log(`📝 毎日タスク ${dailyRows.length}件を投入しました`);
   }
 
   return carried;

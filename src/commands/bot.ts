@@ -9,6 +9,7 @@ import {
   completeTask,
   formatMorningMessage,
   formatProgressMessage,
+  getHomeworkForDate,
   getTodayHomework,
 } from "../functions/daily-homework.js";
 import { getBalance, getRewardHistory } from "../functions/reward.js";
@@ -36,15 +37,20 @@ const startCommand = new Command("start").description("Discord Botを起動す�
 const previewCommand = new Command("preview")
   .description("Botメッセージをローカルでプレビュー（Discord不要）")
   .addCommand(
-    new Command("morning").description("朝の通知メッセージをプレビュー").action(async () => {
-      const spreadsheetId = process.env.SPREADSHEET_ID;
-      if (!spreadsheetId) {
-        console.error("SPREADSHEET_ID が未設定です");
-        process.exit(1);
-      }
-      const homework = await getTodayHomework(spreadsheetId);
-      console.log(formatMorningMessage(homework));
-    }),
+    new Command("morning")
+      .description("朝の通知メッセージをプレビュー")
+      .option("--date <date>", "日付を指定（YYYY-MM-DD）")
+      .action(async (options: { date?: string }) => {
+        const spreadsheetId = process.env.SPREADSHEET_ID;
+        if (!spreadsheetId) {
+          console.error("SPREADSHEET_ID が未設定です");
+          process.exit(1);
+        }
+        const homework = options.date
+          ? await getHomeworkForDate(spreadsheetId, options.date)
+          : await getTodayHomework(spreadsheetId);
+        console.log(formatMorningMessage(homework));
+      }),
   )
   .addCommand(
     new Command("reminder").description("夜の催促通知メッセージをプレビュー").action(async () => {
@@ -95,15 +101,20 @@ const previewCommand = new Command("preview")
     }),
   )
   .addCommand(
-    new Command("progress").description("進捗確認メッセージをプレビュー").action(async () => {
-      const spreadsheetId = process.env.SPREADSHEET_ID;
-      if (!spreadsheetId) {
-        console.error("SPREADSHEET_ID が未設定です");
-        process.exit(1);
-      }
-      const homework = await getTodayHomework(spreadsheetId);
-      console.log(formatProgressMessage(homework));
-    }),
+    new Command("progress")
+      .description("進捗確認メッセージをプレビュー")
+      .option("--date <date>", "日付を指定（YYYY-MM-DD）")
+      .action(async (options: { date?: string }) => {
+        const spreadsheetId = process.env.SPREADSHEET_ID;
+        if (!spreadsheetId) {
+          console.error("SPREADSHEET_ID が未設定です");
+          process.exit(1);
+        }
+        const homework = options.date
+          ? await getHomeworkForDate(spreadsheetId, options.date)
+          : await getTodayHomework(spreadsheetId);
+        console.log(formatProgressMessage(homework));
+      }),
   )
   .addCommand(
     new Command("report")

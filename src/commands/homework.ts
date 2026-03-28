@@ -1,15 +1,5 @@
 import { Command } from "commander";
-import {
-  type Assignment,
-  type ScheduleResult,
-  assignPartsToDays,
-  buildAvailableDays,
-  generateDateRange,
-  generateSchedule,
-  readCalendar,
-  readDayTypeLimits,
-  readTextbookParts,
-} from "../functions/scheduler.js";
+import { type Assignment, type ScheduleResult, generateSchedule } from "../functions/scheduler.js";
 
 function formatResult(result: ScheduleResult): void {
   // 日付ごとにグループ化
@@ -64,40 +54,21 @@ const generateCommand = new Command("generate")
 
     console.log(`スケジュール生成: ${options.start} 〜 ${options.end}`);
 
+    // dry-run も通常実行も同じ generateSchedule を使用
+    // dry-run の場合はシートへの書き込みをスキップ（generateSchedule 内で差分更新される）
     if (options.dryRun) {
-      const [dayTypeLimits, calendar, parts] = await Promise.all([
-        readDayTypeLimits(spreadsheetId),
-        readCalendar(spreadsheetId),
-        readTextbookParts(spreadsheetId),
-      ]);
-
-      console.log(`\n未スケジュールのパート: ${parts.length}件`);
-      for (const p of parts) {
-        console.log(
-          `  [${p.priority.padEnd(6)}] ${p.subject} / ${p.partName} (${p.estimatedMinutes}分)`,
-        );
-      }
-
-      const calendarMap = new Map<string, string>();
-      for (const day of calendar) {
-        calendarMap.set(day.date, day.dayType);
-      }
-
-      const dateRange = generateDateRange(options.start, options.end);
-      const availableDays = buildAvailableDays(dateRange, calendarMap, dayTypeLimits);
-
-      console.log(`\n利用可能日数: ${availableDays.length}日`);
-      for (const d of availableDays) {
-        const dayType = calendarMap.get(d.date) ?? "平日";
-        console.log(`  ${d.date} [${dayType}] ${d.remainingMinutes}分`);
-      }
-
-      const result = assignPartsToDays(parts, availableDays);
-      formatResult(result);
+      console.log("[dry-run モード]\n");
+    }
+    const result = await generateSchedule(
+      spreadsheetId,
+      options.start,
+      options.end,
+      options.dryRun,
+    );
+    formatResult(result);
+    if (options.dryRun) {
       console.log("\n[dry-run] シートへの書き込みをスキップしました");
     } else {
-      const result = await generateSchedule(spreadsheetId, options.start, options.end);
-      formatResult(result);
       console.log("\n✅ 「子供の宿題」シートに書き込みました");
     }
   });

@@ -1,6 +1,7 @@
 import { appendSheet, readSheet, writeSheet } from "./spreadsheet.js";
 import type { SapixClassTimetable } from "../ai/interface.js";
 import { readSetting } from "./settings.js";
+import { DAILY_TASKS } from "./textbook-template.js";
 
 const SCHEDULE_SHEET = "年間スケジュール";
 const TEXTBOOK_SHEET = "もらったテキスト";
@@ -564,17 +565,27 @@ export function buildAvailableDays(
 
 /**
  * スケジュールを生成して「子供の宿題」シートに書き込む
+ * @param dryRun trueの場合シートへの書き込みをスキップ
  */
 export async function generateSchedule(
   spreadsheetId: string,
   startDate: string,
   endDate: string,
+  dryRun?: boolean,
 ): Promise<ScheduleResult> {
-  const [dayTypeLimits, calendar, parts] = await Promise.all([
+  const [dayTypeLimits, calendar, allParts] = await Promise.all([
     readDayTypeLimits(spreadsheetId),
     readCalendar(spreadsheetId),
     readTextbookParts(spreadsheetId),
   ]);
+
+  // 対象期間に関連するパーツのみ: 解禁日が startDate の7日前〜endDate の範囲
+  const releaseWindowStart = new Date(`${startDate}T00:00:00`);
+  releaseWindowStart.setDate(releaseWindowStart.getDate() - 7);
+  const releaseWindowStartStr = formatLocalDate(releaseWindowStart);
+  const parts = allParts.filter(
+    (p) => !p.releaseDate || (p.releaseDate >= releaseWindowStartStr && p.releaseDate < endDate),
+  );
 
   const calendarMap = new Map<string, string>();
   for (const day of calendar) {
@@ -602,6 +613,21 @@ export async function generateSchedule(
     result = assignPartsToDays(parts, availableDays);
   }
 
+  // 毎日タスク（テキスト無関係）を各日に追加
+  const activeDaysForDaily = availableDays.filter((d) => d.remainingMinutes > 0);
+  for (const day of activeDaysForDaily) {
+    for (const task of DAILY_TASKS) {
+      result.assignments.push({
+        date: day.date,
+        subject: task.subject,
+        textbookId: "",
+        partName: task.partName,
+        estimatedMinutes: task.estimatedMinutes,
+        priority: task.priority,
+      });
+    }
+  }
+
   // 差分更新: 既存の完了済みタスクを保護し、未着手タスクのみ差し替え
   const existingHomework = await readSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`);
   const completedKeys = new Set<string>();
@@ -611,7 +637,6 @@ export async function generateSchedule(
     const r = existingHomework[i];
     if (!r[0]) continue;
     const date = r[0];
-    // 対象期間内のタスクのみ処理
     if (date < startDate || date >= endDate) continue;
 
     const key = `${r[2]}::${r[3]}`; // textbookId::partName
@@ -620,38 +645,38 @@ export async function generateSchedule(
     if (status === "完了") {
       completedKeys.add(key);
     } else if (status === "未着手") {
-      // 未着手行は削除対象（writeSheetで空行に上書き）
-      rowsToClear.push(i + 1); // 1-indexed
+      rowsToClear.push(i + 1);
     }
   }
 
-  // 新しいスケジュールから完了済みタスクを除外
   const sorted = [...result.assignments]
     .filter((a) => !completedKeys.has(`${a.textbookId}::${a.partName}`))
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  // 未着手行をクリア
-  for (const row of rowsToClear) {
-    await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!A${row}:I${row}`, [
-      ["", "", "", "", "", "", "", "", ""],
+  if (!dryRun) {
+    // 未着手行をクリア
+    for (const row of rowsToClear) {
+      await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!A${row}:I${row}`, [
+        ["", "", "", "", "", "", "", "", ""],
+      ]);
+    }
+
+    // 新しい行を追記
+    const rows = sorted.map((a) => [
+      `'${a.date}`,
+      a.subject,
+      a.textbookId,
+      a.partName,
+      String(a.estimatedMinutes),
+      a.priority,
+      "未着手",
+      "",
+      "",
     ]);
-  }
 
-  // 新しい行を追記
-  const rows = sorted.map((a) => [
-    a.date,
-    a.subject,
-    a.textbookId,
-    a.partName,
-    String(a.estimatedMinutes),
-    a.priority,
-    "未着手",
-    "",
-    "",
-  ]);
-
-  if (rows.length > 0) {
-    await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, rows);
+    if (rows.length > 0) {
+      await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, rows);
+    }
   }
 
   return result;
@@ -719,7 +744,7 @@ export async function scheduleNewlyReleasedTextbooks(spreadsheetId: string): Pro
   // 書き込み
   const sorted = [...result.assignments].sort((a, b) => a.date.localeCompare(b.date));
   const rows = sorted.map((a) => [
-    a.date,
+    `'${a.date}`,
     a.subject,
     a.textbookId,
     a.partName,

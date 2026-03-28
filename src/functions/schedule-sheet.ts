@@ -129,7 +129,7 @@ export async function generateAllTextbookParts(
     String(p.estimatedMinutes),
     p.priority,
     "未着手",
-    p.releaseDate,
+    `'${p.releaseDate}`,
   ]);
 
   await appendSheet(spreadsheetId, `${TEXTBOOK_SHEET}!A:G`, rows);

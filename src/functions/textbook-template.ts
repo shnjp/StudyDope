@@ -39,8 +39,7 @@ export const TEXTBOOK_TEMPLATES: Record<string, TextbookPartTemplate[]> = {
     // --- 計算力コンテスト ---
     { partName: "計算力コンテスト [1][2][3]", estimatedMinutes: 15, priority: "must" },
     { partName: "計算力コンテスト [4]", estimatedMinutes: 5, priority: "normal" },
-    // --- 基礎力トレーニング: 毎日1ページ ---
-    { partName: "基礎力トレーニング", estimatedMinutes: 60, priority: "must" },
+    // 基礎力トレーニングはテキスト無関係の毎日タスク（DAILY_TASKSで定義）
     // --- デイリーチェック: 次の授業前に ---
     { partName: "デイリーチェック", estimatedMinutes: 15, priority: "must" },
     // --- 余裕がある時 ---
@@ -51,9 +50,9 @@ export const TEXTBOOK_TEMPLATES: Record<string, TextbookPartTemplate[]> = {
   ],
 
   // 国語A（52A系）
+  // 言葉ナビはテキスト無関係の毎日タスク（DAILY_TASKSで定義）
   "52A": [
     { partName: "漢字の学習", estimatedMinutes: 30, priority: "must" },
-    { partName: "言葉ナビ", estimatedMinutes: 20, priority: "must" },
     { partName: "デイリーチェック", estimatedMinutes: 15, priority: "must" },
   ],
 
@@ -95,6 +94,20 @@ export const SUBJECT_TO_PREFIXES: Record<string, string[]> = {
   理科: ["530"],
   社会: ["540"],
 };
+
+/**
+ * テキストに紐づかない毎日タスク
+ * 「子供の宿題」に毎日投入される（サイクル・テキスト番号とは無関係）
+ */
+export const DAILY_TASKS = [
+  {
+    partName: "基礎力トレーニング",
+    estimatedMinutes: 10,
+    priority: "must" as const,
+    subject: "算数",
+  },
+  { partName: "言葉ナビ", estimatedMinutes: 5, priority: "must" as const, subject: "国語" },
+];
 
 /**
  * Dナンバーからテキスト番号のサフィックスを生成
