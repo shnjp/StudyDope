@@ -49,7 +49,18 @@ const previewCommand = new Command("preview")
         const homework = options.date
           ? await getHomeworkForDate(spreadsheetId, options.date)
           : await getTodayHomework(spreadsheetId);
-        console.log(formatMorningMessage(homework));
+        const allTasks = [
+          ...homework.must,
+          ...homework.normal,
+          ...homework.bonus,
+          ...homework.bigup,
+        ];
+        let unfinished;
+        if (allTasks.length === 0) {
+          const { readTextbookParts } = await import("../functions/scheduler.js");
+          unfinished = await readTextbookParts(spreadsheetId);
+        }
+        console.log(formatMorningMessage(homework, unfinished));
       }),
   )
   .addCommand(

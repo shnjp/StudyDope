@@ -309,11 +309,35 @@ function progressBar(done: number, total: number): string {
   return "█".repeat(filled) + "░".repeat(10 - filled);
 }
 
+export type UnfinishedTextbook = {
+  textbookId: string;
+  subject: string;
+  partName: string;
+  estimatedMinutes: number;
+};
+
 /** 朝の通知用メッセージを生成 */
-export function formatMorningMessage(homework: DailyHomework): string {
+export function formatMorningMessage(
+  homework: DailyHomework,
+  unfinishedTextbooks?: UnfinishedTextbook[],
+): string {
   const allTasks = [...homework.must, ...homework.normal, ...homework.bonus, ...homework.bigup];
   if (allTasks.length === 0) {
-    return "YO！おはよう🎤 今日はミッションなし、REST DAYだ！\nテスト頑張ってこいよ💪";
+    const lines = ["YO！おはよう🎤 今日はミッションなし、REST DAYだ！"];
+    if (unfinishedTextbooks && unfinishedTextbooks.length > 0) {
+      lines.push("");
+      lines.push("💰 やってないやつ片付けてポイントゲットするチャンスだぜ👇");
+      const shown = unfinishedTextbooks.slice(0, 10);
+      for (const t of shown) {
+        lines.push(`  ⬜ ${t.subject} ${t.partName} (${t.estimatedMinutes}分)`);
+      }
+      if (unfinishedTextbooks.length > 10) {
+        lines.push(`  ...他 ${unfinishedTextbooks.length - 10}件`);
+      }
+    } else {
+      lines.push("テスト頑張ってこいよ💪");
+    }
+    return lines.join("\n");
   }
 
   const lines: string[] = [];

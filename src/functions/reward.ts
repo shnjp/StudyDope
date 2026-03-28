@@ -84,8 +84,11 @@ export async function processRewardForCompletion(
   partName: string,
   /** BIGUP元の優先度（備考から抽出） */
   originalPriority?: "normal" | "bonus",
-): Promise<{ points: number; type: string; newBalance: number } | null> {
+  /** 今回のバッチで完了したnormalタスクの累計数（3件ボーナス判定用） */
+  normalCompletedCount?: number,
+): Promise<{ points: number; type: string; newBalance: number }[]> {
   const settings = await readRewardSettings(spreadsheetId);
+  const rewards: { points: number; type: string; newBalance: number }[] = [];
 
   // マスト全完了ボーナス
   if (allMustCompleted) {
@@ -97,58 +100,66 @@ export async function processRewardForCompletion(
         setting.points,
         "今日のマスト全完了",
       );
-      return { points: setting.points, type: "マスト全完了", newBalance: result.newBalance };
+      rewards.push({ points: setting.points, type: "マスト全完了", newBalance: result.newBalance });
     }
   }
 
-  // 普通タスク完了ボーナス
-  if (completedPriority === "normal") {
+  // 普通タスク完了ボーナス（normalまたはBIGUP元normal）
+  const isNormalCompletion =
+    completedPriority === "normal" ||
+    (completedPriority === "bigup" && originalPriority === "normal");
+  if (isNormalCompletion) {
     const setting = settings.find((s) => s.condition === "普通タスク完了" && s.enabled);
     if (setting) {
+      const label = completedPriority === "bigup" ? "BIGUP(普通タスク完了)" : "普通タスク完了";
       const result = await grantPoints(
         spreadsheetId,
-        "普通タスク完了",
+        label,
         setting.points,
         `${subject} ${partName}`,
       );
-      return { points: setting.points, type: "普通タスク完了", newBalance: result.newBalance };
+      rewards.push({ points: setting.points, type: label, newBalance: result.newBalance });
+    }
+
+    // 3件ごとボーナス
+    if (normalCompletedCount && normalCompletedCount % 3 === 0) {
+      const bonusSetting = settings.find((s) => s.condition === "普通タスク3件完了" && s.enabled);
+      if (bonusSetting) {
+        const result = await grantPoints(
+          spreadsheetId,
+          "普通タスク3件完了ボーナス",
+          bonusSetting.points,
+          `${normalCompletedCount}件目`,
+        );
+        rewards.push({
+          points: bonusSetting.points,
+          type: "3件完了ボーナス",
+          newBalance: result.newBalance,
+        });
+      }
     }
   }
 
-  // BIGUPタスク完了 → 元の優先度に基づいてポイント付与
-  if (completedPriority === "bigup" && originalPriority) {
-    const condition = originalPriority === "normal" ? "普通タスク完了" : "努力目標タスク完了";
-    const setting = settings.find((s) => s.condition === condition && s.enabled);
-    if (setting) {
-      const result = await grantPoints(
-        spreadsheetId,
-        `BIGUP(${condition})`,
-        setting.points,
-        `${subject} ${partName}`,
-      );
-      return { points: setting.points, type: `BIGUP(${condition})`, newBalance: result.newBalance };
-    }
-  }
-
-  // 努力目標タスク完了ボーナス
-  if (completedPriority === "bonus") {
+  // 努力目標タスク完了ボーナス（bonusまたはBIGUP元bonus）
+  const isBonusCompletion =
+    completedPriority === "bonus" ||
+    (completedPriority === "bigup" && originalPriority === "bonus");
+  if (isBonusCompletion) {
     const setting = settings.find((s) => s.condition === "努力目標タスク完了" && s.enabled);
     if (setting) {
+      const label =
+        completedPriority === "bigup" ? "BIGUP(努力目標タスク完了)" : "努力目標タスク完了";
       const result = await grantPoints(
         spreadsheetId,
-        "努力目標タスク完了",
+        label,
         setting.points,
         `${subject} ${partName}`,
       );
-      return {
-        points: setting.points,
-        type: "努力目標タスク完了",
-        newBalance: result.newBalance,
-      };
+      rewards.push({ points: setting.points, type: label, newBalance: result.newBalance });
     }
   }
 
-  return null;
+  return rewards;
 }
 
 /**

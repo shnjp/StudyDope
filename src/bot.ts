@@ -349,20 +349,20 @@ export async function startBot(): Promise<void> {
       const mustTotal = updatedHomework.must.length;
       const allMustCompleted = mustDone === mustTotal && mustTotal > 0;
 
-      const rewards: string[] = [];
+      const rewardResults: { points: number; type: string }[] = [];
       if (target.priority === "normal" || target.priority === "bonus") {
-        const reward = await processRewardForCompletion(
+        const r = await processRewardForCompletion(
           spreadsheetId,
           target.priority,
           false,
           target.subject,
           target.partName,
         );
-        if (reward) rewards.push(`+${reward.points}pt (${reward.type})`);
+        rewardResults.push(...r);
       } else if (target.priority === "bigup") {
         const origMatch = (target as { note?: string }).note?.match(/BIGUP\(元(normal|bonus)\)/);
         const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
-        const reward = await processRewardForCompletion(
+        const r = await processRewardForCompletion(
           spreadsheetId,
           "bigup",
           false,
@@ -370,12 +370,13 @@ export async function startBot(): Promise<void> {
           target.partName,
           origPriority,
         );
-        if (reward) rewards.push(`+${reward.points}pt (${reward.type})`);
+        rewardResults.push(...r);
       }
       if (allMustCompleted) {
-        const reward = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
-        if (reward) rewards.push(`+${reward.points}pt (${reward.type})`);
+        const r = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
+        rewardResults.push(...r);
       }
+      const rewards = rewardResults.map((r) => `+${r.points}pt (${r.type})`);
 
       const rewardMsg = rewards.length > 0 ? `\nポイント付与: ${rewards.join(", ")}` : "";
       await interaction.editReply(
@@ -662,34 +663,42 @@ export async function startBot(): Promise<void> {
     // ポイント付与
     const allMustCompleted = mustDone === mustTotal && mustTotal > 0;
     const rewards: { points: number; type: string; newBalance: number }[] = [];
+    let normalCount = 0;
     for (const task of toComplete) {
+      const isNormal =
+        task.priority === "normal" ||
+        (task.priority === "bigup" && (task.note ?? "").includes("元normal"));
+      if (isNormal) normalCount++;
+
       if (task.priority === "normal" || task.priority === "bonus") {
-        const reward = await processRewardForCompletion(
+        const r = await processRewardForCompletion(
           spreadsheetId,
           task.priority,
           false,
           task.subject,
           task.partName,
+          undefined,
+          isNormal ? normalCount : undefined,
         );
-        if (reward) rewards.push(reward);
+        rewards.push(...r);
       } else if (task.priority === "bigup") {
-        // 備考からBIGUP元の優先度を抽出
         const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)\)/);
         const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
-        const reward = await processRewardForCompletion(
+        const r = await processRewardForCompletion(
           spreadsheetId,
           "bigup",
           false,
           task.subject,
           task.partName,
           origPriority,
+          isNormal ? normalCount : undefined,
         );
-        if (reward) rewards.push(reward);
+        rewards.push(...r);
       }
     }
     if (allMustCompleted) {
-      const reward = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
-      if (reward) rewards.push(reward);
+      const r = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
+      rewards.push(...r);
     }
 
     lines.push("");
@@ -881,7 +890,18 @@ function scheduleNotifications(
         }
 
         const homework = await getTodayHomework(spreadsheetId);
-        await channel.send(formatMorningMessage(homework));
+        const allTasks = [
+          ...homework.must,
+          ...homework.normal,
+          ...homework.bonus,
+          ...homework.bigup,
+        ];
+        let unfinished;
+        if (allTasks.length === 0) {
+          const { readTextbookParts } = await import("./functions/scheduler.js");
+          unfinished = await readTextbookParts(spreadsheetId);
+        }
+        await channel.send(formatMorningMessage(homework, unfinished));
         console.log(`朝の通知を送信しました (${timeStr})`);
       } catch (err) {
         console.error("朝の通知送信エラー:", err);
