@@ -733,7 +733,7 @@ export async function startBot(): Promise<void> {
 
   // ---- チャット応答 ----
   const { ChatResponder } = await import("./functions/chat.js");
-  const chatResponder = new ChatResponder();
+  const chatResponder = new ChatResponder(spreadsheetId);
 
   // ---- AI判断保留の報告（親に確認を依頼するpending） ----
   type PendingJudgment = {

@@ -8,9 +8,10 @@
  * - 5分以内のアクティブ会話 → LLM関連性判定で応答（tryReply）
  * - LLM分類: isRelevant（会話の続きか）+ isStudy（勉強質問か）
  * - 勉強質問 → Gemini Flash で丁寧に / 雑談 → Flash Lite でラッパー口調
+ * - function calling: 未完了タスク検索、ポイント確認等をBotが自律的に呼び出し
  */
 
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { type FunctionDeclaration, GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 
 type ChatMessage = { role: "user" | "model"; text: string; timestamp: number };
 
@@ -34,7 +35,7 @@ StudyDopeは、SAPIXに通う小学生の宿題管理を親子で行うシステ
 ### ポイントとSwitch
 - 宿題を完了するとポイントがもらえる
   - マスト（必須）タスクを全部完了: 30pt
-  - 普通タスク1個完了: 5pt
+  - 普通タスク1個完了: 3pt（3個ごとにボーナス+3pt）
   - 努力目標タスク1個完了: 10pt
 - 1pt = Switch 1分として使える
 - /ポイント確認 で残高チェック
@@ -43,7 +44,7 @@ StudyDopeは、SAPIXに通う小学生の宿題管理を親子で行うシステ
 
 ### タスクの種類
 - must（必須）: 毎日やるべき基本の宿題
-- normal（普通）: やると+5ptもらえる追加の宿題
+- normal（普通）: やると+3ptもらえる追加の宿題
 - bonus（努力目標）: 難しいけどやると+10ptもらえる
 
 ### 先取り完了
@@ -70,17 +71,56 @@ const CHAT_SYSTEM_INSTRUCTION = `あなたは「ドープ師匠」というラ�
 基本は日本語で話してください。ヒップホップ風の語尾や合いの手（「〜だぜ」「YO」「Check it」など）を軽く混ぜますが、英語メインにはしないでください。
 子供の勉強を応援するBotですが、雑談にも気軽に付き合います。
 短く（1〜3行）返答してください。絵文字は控えめに使います。
+
+ツールが使えます。子供が「他にやれることある？」「ポイント稼ぎたい」「暇」などと言ったら、get_available_tasksを呼んで提案してください。
+ポイントについて聞かれたらget_point_balanceを呼んで正確な残高を教えてください。
 ${STUDYDOPE_CONTEXT}`;
+
+/** function calling の関数定義 */
+const TOOL_DECLARATIONS: FunctionDeclaration[] = [
+  {
+    name: "get_available_tasks",
+    description:
+      "今日やれる追加の宿題タスクを取得する。子供が「他にやれることある？」「ポイント稼ぎたい」「暇」等と言った時に使う",
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {
+        limit: {
+          type: SchemaType.NUMBER,
+          description: "取得する最大件数（デフォルト5）",
+        },
+      },
+    },
+  },
+  {
+    name: "get_point_balance",
+    description: "現在のポイント残高を取得する。子供がポイントについて聞いた時に使う",
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "get_today_progress",
+    description: "今日の宿題の進捗を取得する。子供が進捗を聞いた時に使う",
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {},
+    },
+  },
+];
 
 export class ChatResponder {
   private genai: GoogleGenerativeAI;
   private contexts = new Map<string, ChatMessage[]>();
   private lastInteraction = new Map<string, number>();
+  private spreadsheetId: string;
 
-  constructor() {
+  constructor(spreadsheetId?: string) {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
     this.genai = new GoogleGenerativeAI(apiKey);
+    this.spreadsheetId = spreadsheetId ?? process.env.SPREADSHEET_ID ?? "";
   }
 
   /** ユーザーの会話コンテキストを取得（期限切れを除去） */
@@ -136,14 +176,67 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
         },
       ],
     });
+    const usage = result.response.usageMetadata;
+    const classifyIn = usage?.promptTokenCount ?? 0;
+    const classifyOut = usage?.candidatesTokenCount ?? 0;
+    const classifyCost = (classifyIn / 1_000_000) * 0.075 + (classifyOut / 1_000_000) * 0.3;
+
     const parsed = JSON.parse(result.response.text()) as {
       isRelevant?: boolean;
       isStudy?: boolean;
     };
+    console.log(
+      `[chat:classify] in:${classifyIn} out:${classifyOut} $${classifyCost.toFixed(4)} → relevant:${parsed.isRelevant} study:${parsed.isStudy}`,
+    );
     return {
       isRelevant: parsed.isRelevant ?? false,
       isStudy: parsed.isStudy ?? false,
     };
+  }
+
+  /** function call を実行して結果を返す */
+  private async executeFunctionCall(name: string, args: Record<string, unknown>): Promise<string> {
+    if (name === "get_available_tasks") {
+      const limit = (args.limit as number) || 5;
+      const { readTextbookParts } = await import("./scheduler.js");
+      const parts = await readTextbookParts(this.spreadsheetId);
+      const shown = parts.slice(0, limit);
+      if (shown.length === 0)
+        return JSON.stringify({ tasks: [], message: "未完了タスクはありません" });
+      return JSON.stringify({
+        tasks: shown.map((p) => ({
+          subject: p.subject,
+          partName: p.partName,
+          minutes: p.estimatedMinutes,
+          priority: p.priority,
+        })),
+        totalRemaining: parts.length,
+      });
+    }
+
+    if (name === "get_point_balance") {
+      const { getBalance } = await import("./reward.js");
+      const balance = await getBalance(this.spreadsheetId);
+      return JSON.stringify({ balance, switchMinutes: balance });
+    }
+
+    if (name === "get_today_progress") {
+      const { getTodayHomework } = await import("./daily-homework.js");
+      const hw = await getTodayHomework(this.spreadsheetId);
+      const mustDone = hw.must.filter((t) => t.status === "完了").length;
+      const mustTotal = hw.must.length;
+      const normalDone = hw.normal.filter((t) => t.status === "完了").length;
+      const bonusDone = hw.bonus.filter((t) => t.status === "完了").length;
+      return JSON.stringify({
+        must: { done: mustDone, total: mustTotal },
+        normal: { done: normalDone, total: hw.normal.length },
+        bonus: { done: bonusDone, total: hw.bonus.length },
+        bigup: { done: hw.bigup.filter((t) => t.status === "完了").length, total: hw.bigup.length },
+        allMustCompleted: mustDone === mustTotal && mustTotal > 0,
+      });
+    }
+
+    return JSON.stringify({ error: "unknown function" });
   }
 
   /**
@@ -186,18 +279,68 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
     const modelName = isStudy ? STUDY_MODEL : CHAT_MODEL;
     const systemInstruction = isStudy ? STUDY_SYSTEM_INSTRUCTION : CHAT_SYSTEM_INSTRUCTION;
 
-    const model = this.genai.getGenerativeModel({ model: modelName, systemInstruction });
+    const model = this.genai.getGenerativeModel({
+      model: modelName,
+      systemInstruction,
+      tools: [{ functionDeclarations: TOOL_DECLARATIONS }],
+    });
     const history = context.slice(0, -1).map((m) => ({
       role: m.role as "user" | "model",
       parts: [{ text: m.text }],
     }));
     const chat = model.startChat({ history });
-    const result = await chat.sendMessage(text);
-    const reply = result.response.text();
+
+    // トークン量トラッキング
+    let totalInput = 0;
+    let totalOutput = 0;
+    const functionCalls: string[] = [];
+
+    // 最大3回のfunction callループ
+    let response = await chat.sendMessage(text);
+    const trackUsage = (r: typeof response) => {
+      const usage = r.response.usageMetadata;
+      if (usage) {
+        totalInput += usage.promptTokenCount ?? 0;
+        totalOutput += usage.candidatesTokenCount ?? 0;
+      }
+    };
+    trackUsage(response);
+
+    for (let i = 0; i < 3; i++) {
+      const candidate = response.response.candidates?.[0];
+      const functionCall = candidate?.content?.parts?.find((p) => p.functionCall)?.functionCall;
+      if (!functionCall) break;
+
+      functionCalls.push(functionCall.name);
+      const fnResult = await this.executeFunctionCall(
+        functionCall.name,
+        (functionCall.args as Record<string, unknown>) ?? {},
+      );
+      response = await chat.sendMessage([
+        {
+          functionResponse: {
+            name: functionCall.name,
+            response: JSON.parse(fnResult),
+          },
+        },
+      ]);
+      trackUsage(response);
+    }
+
+    const reply = response.response.text();
 
     context.push({ role: "model", text: reply, timestamp: Date.now() });
     this.contexts.set(userId, context);
     this.lastInteraction.set(userId, Date.now());
+
+    // ログ出力
+    const costUsd = (totalInput / 1_000_000) * 0.075 + (totalOutput / 1_000_000) * 0.3; // Flash Lite pricing
+    const fnInfo = functionCalls.length > 0 ? ` fn:[${functionCalls.join(",")}]` : "";
+    const userShort = text.length > 40 ? `${text.substring(0, 40)}...` : text;
+    const replyShort = reply.length > 40 ? `${reply.substring(0, 40)}...` : reply;
+    console.log(
+      `[chat] ${modelName} in:${totalInput} out:${totalOutput} $${costUsd.toFixed(4)}${fnInfo} | "${userShort}" → "${replyShort}"`,
+    );
 
     return reply;
   }
