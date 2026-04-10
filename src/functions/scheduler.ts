@@ -639,7 +639,9 @@ export async function generateSchedule(
     const date = r[0];
     if (date < startDate || date >= endDate) continue;
 
-    const key = `${r[2]}::${r[3]}`; // textbookId::partName
+    const textbookId = r[2] ?? "";
+    // 毎日タスク（textbookId空）は日付込みのキーで判定（日ごとに別タスク）
+    const key = textbookId ? `${textbookId}::${r[3]}` : `${date}::${r[3]}`;
     const status = r[6] ?? "";
 
     if (status === "完了") {
@@ -650,7 +652,11 @@ export async function generateSchedule(
   }
 
   const sorted = [...result.assignments]
-    .filter((a) => !completedKeys.has(`${a.textbookId}::${a.partName}`))
+    .filter((a) => {
+      // 毎日タスク（textbookId空）は日付込みキーで判定
+      const key = a.textbookId ? `${a.textbookId}::${a.partName}` : `${a.date}::${a.partName}`;
+      return !completedKeys.has(key);
+    })
     .sort((a, b) => a.date.localeCompare(b.date));
 
   if (!dryRun) {
