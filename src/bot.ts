@@ -816,7 +816,7 @@ export async function startBot(): Promise<void> {
     if (isMentioned || isReplyToBot) {
       if (!text) return;
       try {
-        const reply = await chatResponder.reply(userId, text);
+        const reply = await chatResponder.reply(message.channelId, userId, text);
         await message.reply(reply);
       } catch (err) {
         console.error("チャット応答エラー:", err);
@@ -826,9 +826,9 @@ export async function startBot(): Promise<void> {
     }
 
     // ---- #9: 5分以内のアクティブ会話 → LLM関連性判定 ----
-    if (text && chatResponder.shouldAutoReply(userId)) {
+    if (text && chatResponder.shouldAutoReply(message.channelId, userId)) {
       try {
-        const reply = await chatResponder.tryReply(userId, text);
+        const reply = await chatResponder.tryReply(message.channelId, userId, text);
         if (reply) {
           await message.reply(reply);
           return;

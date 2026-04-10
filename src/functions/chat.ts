@@ -123,12 +123,18 @@ export class ChatResponder {
     this.spreadsheetId = spreadsheetId ?? process.env.SPREADSHEET_ID ?? "";
   }
 
+  /** チャンネル+ユーザーの複合キー */
+  private key(channelId: string, userId: string): string {
+    return `${channelId}:${userId}`;
+  }
+
   /** ユーザーの会話コンテキストを取得（期限切れを除去） */
-  private getContext(userId: string): ChatMessage[] {
-    const ctx = this.contexts.get(userId) ?? [];
+  private getContext(channelId: string, userId: string): ChatMessage[] {
+    const k = this.key(channelId, userId);
+    const ctx = this.contexts.get(k) ?? [];
     const now = Date.now();
     const valid = ctx.filter((m) => now - m.timestamp < CONTEXT_TTL_MS);
-    this.contexts.set(userId, valid);
+    this.contexts.set(k, valid);
     return valid;
   }
 
@@ -243,8 +249,8 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
    * メンションなしで自動応答すべきかどうか
    * - 最後のやりとりから5分以内
    */
-  shouldAutoReply(userId: string): boolean {
-    const lastTime = this.lastInteraction.get(userId);
+  shouldAutoReply(channelId: string, userId: string): boolean {
+    const lastTime = this.lastInteraction.get(this.key(channelId, userId));
     if (!lastTime) return false;
     return Date.now() - lastTime < AUTO_REPLY_TTL_MS;
   }
@@ -252,23 +258,24 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
   /**
    * 自動応答の候補メッセージを判定して応答（無関係なら null を返す）
    */
-  async tryReply(userId: string, text: string): Promise<string | null> {
-    const context = this.getContext(userId);
+  async tryReply(channelId: string, userId: string, text: string): Promise<string | null> {
+    const context = this.getContext(channelId, userId);
     const { isRelevant, isStudy } = await this.classifyMessage(text, context);
     if (!isRelevant) return null;
-    return this.generateReply(userId, text, context, isStudy);
+    return this.generateReply(channelId, userId, text, context, isStudy);
   }
 
   /**
    * メンション・返信による確定応答（常に応答する）
    */
-  async reply(userId: string, text: string): Promise<string> {
-    const context = this.getContext(userId);
+  async reply(channelId: string, userId: string, text: string): Promise<string> {
+    const context = this.getContext(channelId, userId);
     const { isStudy } = await this.classifyMessage(text, context);
-    return this.generateReply(userId, text, context, isStudy);
+    return this.generateReply(channelId, userId, text, context, isStudy);
   }
 
   private async generateReply(
+    channelId: string,
     userId: string,
     text: string,
     context: ChatMessage[],
@@ -329,9 +336,10 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
 
     const reply = response.response.text();
 
+    const k = this.key(channelId, userId);
     context.push({ role: "model", text: reply, timestamp: Date.now() });
-    this.contexts.set(userId, context);
-    this.lastInteraction.set(userId, Date.now());
+    this.contexts.set(k, context);
+    this.lastInteraction.set(k, Date.now());
 
     // ログ出力
     const costUsd = (totalInput / 1_000_000) * 0.075 + (totalOutput / 1_000_000) * 0.3; // Flash Lite pricing
