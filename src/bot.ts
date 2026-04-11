@@ -967,6 +967,34 @@ function scheduleNotifications(
         console.error("催促通知送信エラー:", err);
       }
     }
+
+    // 塾準備リマインド（16:00）
+    if (hour === 16 && minute === 0) {
+      try {
+        const { readCalendar } = await import("./functions/scheduler.js");
+        const calendar = await readCalendar(spreadsheetId);
+        const todayStr = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}`;
+        const today = calendar.find((d) => d.date === todayStr);
+        if (today?.dayType === "塾あり") {
+          const channel = await getChannel();
+          if (!channel) return;
+          const childUserId = await readSetting("DISCORD_CHILD_USER_ID", spreadsheetId);
+          const mention = childUserId ? `<@${childUserId}> ` : "";
+          const msg = [
+            `${mention}YO、今日は塾の日だぞ！準備できてるか？👊`,
+            "",
+            "✅ 宿題終わったか？",
+            "✅ カバンに入れたか？",
+            "",
+            "忘れ物すんなよ！",
+          ].join("\n");
+          await channel.send(msg);
+          console.log(`塾準備リマインドを送信しました (${timeStr})`);
+        }
+      } catch (err) {
+        console.error("塾準備リマインド送信エラー:", err);
+      }
+    }
   };
 
   // 1分ごとにチェック
