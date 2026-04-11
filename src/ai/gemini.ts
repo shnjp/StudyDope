@@ -6,6 +6,7 @@ import type {
   HomeworkAnalysisResult,
   HomeworkReportParsed,
   ImageInput,
+  ImageRelevanceResult,
   OperationIntent,
   SapixMasterSchedule,
   SapixTimetable,
@@ -166,6 +167,41 @@ Return JSON matching this schema:
     );
   }
 
+  async verifyImageRelevance(
+    images: ImageInput[],
+    claimedText: string,
+    expectedTasks: string[],
+  ): Promise<ImageRelevanceResult> {
+    const taskList = expectedTasks.map((t) => `- ${t}`).join("\n");
+    return this.generateJson<ImageRelevanceResult>(
+      [
+        ...images.map(imageTopart),
+        { text: `子供のメッセージ: 「${claimedText}」\n\n対象タスク:\n${taskList}` },
+      ],
+      `You are an AI that verifies whether a photo matches what a child claimed in a chat message.
+The child is doing homework for SAPIX (Japanese cram school). They send a photo as proof of completion.
+
+Your job: determine if the photo content is RELEVANT to the claimed tasks.
+
+Return JSON:
+{ "relevant": boolean, "description": string, "mismatchReason": string | undefined }
+
+Rules:
+- relevant: true if the photo shows homework/study material that plausibly matches the claimed subject or tasks
+- description: brief description of what the photo actually shows (in Japanese)
+- mismatchReason: if relevant=false, explain why the photo doesn't match (in Japanese). Omit if relevant=true.
+
+Examples of IRRELEVANT photos:
+- A selfie or pet photo instead of homework
+- Math homework photo when the child claimed to finish 国語 (Japanese)
+- A completely blank page
+- A screenshot of a game or unrelated app
+
+Be lenient: if the photo shows ANY study material related to the claimed subject, mark as relevant.
+Different pages/sections within the same subject are fine.`,
+    );
+  }
+
   async analyzeHomework(images: ImageInput[], prompt: string): Promise<HomeworkAnalysisResult> {
     const parts: Part[] = [...images.map(imageTopart), { text: prompt }];
     return this.generateJson<HomeworkAnalysisResult>(
@@ -230,6 +266,14 @@ Examples:
 - "デイリーステップだけ" → match all tasks named デイリーステップ across subjects
 - "おわった" (no subject hint) → unclear=true
 - "全部やった" → match ALL remaining tasks
+
+Common SAPIX abbreviations (match these to full task names in the list):
+- 基礎トレ / きそトレ → 基礎力トレーニング
+- デイステ → デイリーステップ
+- デイチェ / デイリチェ → デイリーチェック
+- デイサピ → デイリーサピックス
+- デイサポ → デイリーサポート
+- 計コン → 計算力コンテスト
 
 Handle: hiragana (さんすう=算数), casual speech, abbreviations, multiple subjects in one message.`,
     );

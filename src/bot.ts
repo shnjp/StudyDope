@@ -7,7 +7,9 @@ import {
   SlashCommandBuilder,
   type TextChannel,
 } from "discord.js";
+import { ContentMatchCheck } from "./ai/checks/content-match.js";
 import { GeminiAnalyzer } from "./ai/gemini.js";
+import { ImageCheckPipeline } from "./ai/image-check.js";
 import type { ImageInput } from "./ai/interface.js";
 import {
   type HomeworkTask,
@@ -579,10 +581,32 @@ export async function startBot(): Promise<void> {
       await message.reply("写真受け取ったぜ📸 チェック中...");
     }
 
+    // 画像チェックパイプライン（内容一致チェック等）
+    const images: ImageInput[] = imageUrls.map((url) => ({ type: "url" as const, url }));
+    const pipeline = new ImageCheckPipeline().add(new ContentMatchCheck(analyzer));
+    try {
+      const checkReport = await pipeline.run(images, {
+        claimedText: text,
+        expectedTasks: toComplete.map((t) => `${t.subject}: ${t.partName}`),
+        subject: parsed.subject,
+      });
+      if (!checkReport.allPassed) {
+        const failReasons = checkReport.results
+          .filter((r) => !r.passed)
+          .map((r) => r.reason)
+          .join("\n");
+        await message.reply(
+          `写真の中身が違うみたいだぜ🤔\n${failReasons}\n\n正しい写真をもう一度送ってくれ👊`,
+        );
+        return;
+      }
+    } catch {
+      // チェック失敗時は続行（写真解析で判定）
+    }
+
     // 写真の AI 解析
     const errorTasks: string[] = [];
     let hasCopyingSuspicion = false;
-    const images: ImageInput[] = imageUrls.map((url) => ({ type: "url" as const, url }));
     const taskListForPrompt = toComplete.map((t) => `- ${t.partName}`).join("\n");
     try {
       const analysis = await analyzer.analyzeHomework(

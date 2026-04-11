@@ -31,6 +31,17 @@ export interface ScheduleAnalysisResult {
   lessons: ScheduleLesson[];
 }
 
+// ---- 画像内容の関連性チェック ----
+
+export interface ImageRelevanceResult {
+  /** 画像がチャット内容と関連しているか */
+  relevant: boolean;
+  /** 画像に写っている内容の要約 */
+  description: string;
+  /** 不一致の場合の理由 */
+  mismatchReason?: string;
+}
+
 // ---- 宿題写真解析 ----
 
 export interface HomeworkTask {
@@ -137,6 +148,13 @@ export interface AIAnalyzer {
 
   /** スケジュールPDFを解析して授業・試験日程を返す */
   analyzeSchedule(image: ImageInput, prompt: string): Promise<ScheduleAnalysisResult>;
+
+  /** 画像がチャット内容（科目・タスク）と関連しているか検証する */
+  verifyImageRelevance(
+    images: ImageInput[],
+    claimedText: string,
+    expectedTasks: string[],
+  ): Promise<ImageRelevanceResult>;
 
   /** 宿題写真を解析してタスク完了状況・マーク・丸写し疑惑を返す */
   analyzeHomework(images: ImageInput[], prompt: string): Promise<HomeworkAnalysisResult>;
