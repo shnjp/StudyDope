@@ -90,17 +90,20 @@ export async function processRewardForCompletion(
   const settings = await readRewardSettings(spreadsheetId);
   const rewards: { points: number; type: string; newBalance: number }[] = [];
 
-  // マスト全完了ボーナス
+  // マスト全完了ボーナス（土日は休日設定を優先）
   if (allMustCompleted) {
-    const setting = settings.find((s) => s.condition === "マスト全完了" && s.enabled);
+    const dayOfWeek = new Date(
+      new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }),
+    ).getDay();
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+    const setting = isWeekend
+      ? (settings.find((s) => s.condition === "マスト全完了(休日)" && s.enabled) ??
+        settings.find((s) => s.condition === "マスト全完了" && s.enabled))
+      : settings.find((s) => s.condition === "マスト全完了" && s.enabled);
     if (setting) {
-      const result = await grantPoints(
-        spreadsheetId,
-        "マスト全完了",
-        setting.points,
-        "今日のマスト全完了",
-      );
-      rewards.push({ points: setting.points, type: "マスト全完了", newBalance: result.newBalance });
+      const type = isWeekend ? "マスト全完了(休日)" : "マスト全完了";
+      const result = await grantPoints(spreadsheetId, type, setting.points, "今日のマスト全完了");
+      rewards.push({ points: setting.points, type, newBalance: result.newBalance });
     }
   }
 
