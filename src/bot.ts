@@ -147,11 +147,20 @@ export async function startBot(): Promise<void> {
 
   // ---- イベントハンドラ ----
 
-  client.once(Events.ClientReady, (c) => {
+  client.once(Events.ClientReady, async (c) => {
     console.log(`✅ Bot起動完了: ${c.user.tag}`);
     if (parentUserId) console.log(`  親ユーザーID: ${parentUserId}`);
     if (childChannelId) console.log(`  子供チャンネルID: ${childChannelId}`);
     scheduleNotifications(client, spreadsheetId, childChannelId);
+
+    // 起動時: オフライン中の未返信メッセージを処理
+    if (childChannelId) {
+      try {
+        await processOfflineMessages(c, childChannelId, parentUserId, spreadsheetId);
+      } catch (err) {
+        console.error("オフラインメッセージ処理エラー:", err);
+      }
+    }
   });
 
   // スラッシュコマンド
@@ -866,6 +875,218 @@ export async function startBot(): Promise<void> {
   });
 
   await client.login(token);
+}
+
+// ---- 起動時: オフライン中の未返信メッセージ処理 ----
+
+const OFFLINE_MSG_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12時間
+
+async function processOfflineMessages(
+  client: Client<true>,
+  childChannelId: string,
+  parentUserId: string | undefined,
+  spreadsheetId: string,
+): Promise<void> {
+  const channel = await client.channels.fetch(childChannelId);
+  if (!channel?.isTextBased()) return;
+  const textChannel = channel as TextChannel;
+
+  // 直近100件のメッセージを取得
+  const messages = await textChannel.messages.fetch({ limit: 100 });
+  const now = Date.now();
+  const botId = client.user.id;
+
+  // Botが返信済みのメッセージIDを収集（reference経由）
+  const repliedToIds = new Set<string>();
+  for (const [, msg] of messages) {
+    if (msg.author.id === botId && msg.reference?.messageId) {
+      repliedToIds.add(msg.reference.messageId);
+    }
+  }
+
+  // Botの最後の発言時刻を取得
+  let botLastMessageTime = 0;
+  for (const [, msg] of messages) {
+    if (msg.author.id === botId && msg.createdTimestamp > botLastMessageTime) {
+      botLastMessageTime = msg.createdTimestamp;
+    }
+  }
+
+  // 対象メッセージを抽出: Botの最終発言より後、12時間以内、子供から、未返信
+  const targets = [...messages.values()]
+    .filter((msg) => {
+      if (msg.author.bot) return false;
+      if (parentUserId && msg.author.id === parentUserId) return false;
+      if (msg.createdTimestamp <= botLastMessageTime) return false;
+      if (now - msg.createdTimestamp > OFFLINE_MSG_MAX_AGE_MS) return false;
+      if (repliedToIds.has(msg.id)) return false;
+      return true;
+    })
+    .sort((a, b) => a.createdTimestamp - b.createdTimestamp); // 古い順に処理
+
+  if (targets.length === 0) {
+    console.log("📭 オフライン中の未返信メッセージはありません");
+    return;
+  }
+
+  console.log(`📬 オフライン中の未返信メッセージ: ${targets.length}件`);
+
+  for (const msg of targets) {
+    const text = msg.content.replace(/<@!?\d+>/g, "").trim();
+    const imageAttachments = [...msg.attachments.values()].filter((a) =>
+      a.contentType?.startsWith("image/"),
+    );
+    const hasImage = imageAttachments.length > 0;
+    const imageUrls = imageAttachments.map((a) => a.url);
+
+    // 写真+テキストのある完了報告のみ処理
+    if (!hasImage || !text) {
+      console.log(
+        `  ⏭️ スキップ（${!hasImage ? "写真なし" : "テキストなし"}）: "${text || "(なし)"}"`,
+      );
+      continue;
+    }
+
+    const elapsed = Math.round((now - msg.createdTimestamp) / 60_000);
+    console.log(`  📸 処理中（${elapsed}分前）: "${text}"`);
+
+    try {
+      const homework = await getTodayHomework(spreadsheetId);
+      const allTasks = [...homework.must, ...homework.normal, ...homework.bonus, ...homework.bigup];
+      const remaining = allTasks.filter((t) => t.status !== "完了");
+      let isEarlyCompletion = false;
+
+      if (remaining.length === 0) {
+        const upcoming = await getUpcomingTasks(spreadsheetId);
+        if (upcoming.length === 0) {
+          await msg.reply(
+            "さっきのメッセージ見たぜ👀 でも今日のミッションはもう全部クリア済みだ！",
+          );
+          continue;
+        }
+        remaining.push(...upcoming);
+        isEarlyCompletion = true;
+      }
+
+      const analyzer = new GeminiAnalyzer();
+      const remainingNames = remaining.map((t) => `${t.subject}: ${t.partName}`);
+      const parsed = await analyzer.parseHomeworkReport(text, remainingNames);
+
+      if (parsed.unclear) {
+        const remainingList = remaining.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
+        await msg.reply(
+          `さっきの写真見たぜ📸 でもどの科目か教えてくれ👇\n${isEarlyCompletion ? "先取りできるタスク" : "残ってるの"}はこれだ:\n\n${remainingList}`,
+        );
+        continue;
+      }
+
+      // マッチしたタスクの完了処理（processCompletionReportの簡略版）
+      const toComplete = [];
+      for (const taskName of parsed.matchedTasks) {
+        const matched = remaining.find(
+          (t) => `${t.subject}: ${t.partName}` === taskName || t.partName === taskName,
+        );
+        if (matched) toComplete.push(matched);
+      }
+
+      if (toComplete.length === 0) {
+        await msg.reply("さっきの見たけど、どのタスクか分からなかったぜ🤔 もう一回教えてくれ！");
+        continue;
+      }
+
+      // 画像チェック
+      const images: ImageInput[] = imageUrls.map((url) => ({ type: "url" as const, url }));
+      const pipeline = new ImageCheckPipeline().add(new ContentMatchCheck(analyzer));
+      try {
+        const checkReport = await pipeline.run(images, {
+          claimedText: text,
+          expectedTasks: toComplete.map((t) => `${t.subject}: ${t.partName}`),
+          subject: parsed.subject,
+        });
+        if (!checkReport.allPassed) {
+          const failReasons = checkReport.results
+            .filter((r) => !r.passed)
+            .map((r) => r.reason)
+            .join("\n");
+          await msg.reply(
+            `さっきの写真チェックしたけど、中身が違うみたいだぜ🤔\n${failReasons}\n\n正しい写真をもう一度送ってくれ👊`,
+          );
+          continue;
+        }
+      } catch {
+        // チェック失敗時は続行
+      }
+
+      // 完了処理
+      const completedNames: string[] = [];
+      for (const task of toComplete) {
+        if (isEarlyCompletion) {
+          await completeTaskEarly(spreadsheetId, task);
+        } else {
+          await completeTask(spreadsheetId, task);
+        }
+        completedNames.push(`${task.subject} ${task.partName}`);
+      }
+
+      // ポイント付与
+      const updatedHomework = await getTodayHomework(spreadsheetId);
+      const mustDone = updatedHomework.must.filter((t) => t.status === "完了").length;
+      const mustTotal = updatedHomework.must.length;
+      const allMustCompleted = mustDone === mustTotal && mustTotal > 0;
+      const rewards: { points: number; type: string; newBalance: number }[] = [];
+      let normalCount = 0;
+      for (const task of toComplete) {
+        const isNormal =
+          task.priority === "normal" ||
+          (task.priority === "bigup" && (task.note ?? "").includes("元normal"));
+        if (isNormal) normalCount++;
+
+        if (task.priority === "normal" || task.priority === "bonus") {
+          const r = await processRewardForCompletion(
+            spreadsheetId,
+            task.priority,
+            false,
+            task.subject,
+            task.partName,
+            undefined,
+            isNormal ? normalCount : undefined,
+          );
+          rewards.push(...r);
+        } else if (task.priority === "bigup") {
+          const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)\)/);
+          const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
+          const r = await processRewardForCompletion(
+            spreadsheetId,
+            "bigup",
+            false,
+            task.subject,
+            task.partName,
+            origPriority,
+            isNormal ? normalCount : undefined,
+          );
+          rewards.push(...r);
+        }
+      }
+      if (allMustCompleted) {
+        const r = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
+        rewards.push(...r);
+      }
+
+      const totalPoints = rewards.reduce((s, r) => s + r.points, 0);
+      const lines = [
+        `遅れたけど、さっきの報告チェックしたぜ📸✅`,
+        "",
+        ...completedNames.map((n) => `  ✅ ${n}`),
+      ];
+      if (totalPoints > 0) {
+        lines.push("", `+${totalPoints}pt ゲット！💰`);
+      }
+      await msg.reply(lines.join("\n"));
+      console.log(`    ✅ 完了: ${completedNames.join(", ")}`);
+    } catch (err) {
+      console.error(`    ❌ 処理エラー:`, err);
+    }
+  }
 }
 
 // ---- 定期通知スケジューラー ----
