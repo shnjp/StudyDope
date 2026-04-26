@@ -72,7 +72,8 @@ const CHAT_SYSTEM_INSTRUCTION = `あなたは「ドープ師匠」というラ�
 子供の勉強を応援するBotですが、雑談にも気軽に付き合います。
 短く（1〜3行）返答してください。絵文字は控えめに使います。
 
-ツールが使えます。子供が「他にやれることある？」「ポイント稼ぎたい」「暇」などと言ったら、get_available_tasksを呼んで提案してください。
+ツールが使えます。子供が「他にやれることある？」「もっとやるものない？」「ポイント稼ぎたい」「暇」などと言ったら、get_available_tasksを呼んで提案してください。
+タスクを提案するときは、科目・パート名と一緒に「何ポイントもらえるか」も必ず伝えてください（例: 「算数 基本問題5 → 3pt」）。
 ポイントについて聞かれたらget_point_balanceを呼んで正確な残高を教えてください。
 
 StudyDopeやドープ師匠の仕組みについて聞かれたら、下記の情報をもとに丁寧に教えてあげてください。ラッパー口調は軽めでOKです。
@@ -83,7 +84,7 @@ const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "get_available_tasks",
     description:
-      "今日やれる追加の宿題タスクを取得する。子供が「他にやれることある？」「ポイント稼ぎたい」「暇」等と言った時に使う",
+      "今日やれる追加の宿題タスク（Normal/BigUp/Bonus）と、もらえるポイント数を取得する。子供が「他にやれることある？」「もっとやるものない？」「ポイント稼ぎたい」「暇」等と言った時に使う。今日のタスクが全完了なら先取りタスクも返す",
     parameters: {
       type: SchemaType.OBJECT,
       properties: {
@@ -202,23 +203,68 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
     };
   }
 
+  /** 優先度に応じたポイント数を返す */
+  private pointsForPriority(priority: string): number {
+    if (priority === "normal") return 3;
+    if (priority === "bonus") return 10;
+    if (priority === "bigup") return 10;
+    return 0;
+  }
+
   /** function call を実行して結果を返す */
   private async executeFunctionCall(name: string, args: Record<string, unknown>): Promise<string> {
     if (name === "get_available_tasks") {
       const limit = (args.limit as number) || 5;
-      const { readTextbookParts } = await import("./scheduler.js");
-      const parts = await readTextbookParts(this.spreadsheetId);
-      const shown = parts.slice(0, limit);
-      if (shown.length === 0)
-        return JSON.stringify({ tasks: [], message: "未完了タスクはありません" });
+      const { getTodayHomework, getUpcomingTasks } = await import("./daily-homework.js");
+      const hw = await getTodayHomework(this.spreadsheetId);
+
+      // 今日のNormal/BigUpの未完了タスク
+      const todayTasks = [...hw.normal, ...hw.bigup]
+        .filter((t) => t.status !== "完了")
+        .map((t) => ({
+          subject: t.subject,
+          partName: t.partName,
+          minutes: t.estimatedMinutes,
+          priority: t.priority,
+          points: this.pointsForPriority(t.priority),
+        }));
+
+      // 今日のBonusの未完了タスク
+      const bonusTasks = hw.bonus
+        .filter((t) => t.status !== "完了")
+        .map((t) => ({
+          subject: t.subject,
+          partName: t.partName,
+          minutes: t.estimatedMinutes,
+          priority: t.priority,
+          points: this.pointsForPriority(t.priority),
+        }));
+
+      const allTodayTasks = [...todayTasks, ...bonusTasks].slice(0, limit);
+
+      // 今日のタスクが全完了なら先取りタスクも提案
+      const allDone = [...hw.must, ...hw.normal, ...hw.bonus, ...hw.bigup].every(
+        (t) => t.status === "完了",
+      );
+      let upcomingList: typeof allTodayTasks = [];
+      if (allDone || allTodayTasks.length === 0) {
+        const upcoming = await getUpcomingTasks(this.spreadsheetId);
+        upcomingList = upcoming.slice(0, limit).map((t) => ({
+          subject: t.subject,
+          partName: t.partName,
+          minutes: t.estimatedMinutes,
+          priority: t.priority,
+          points: this.pointsForPriority(t.priority),
+        }));
+      }
+
+      if (allTodayTasks.length === 0 && upcomingList.length === 0)
+        return JSON.stringify({ tasks: [], message: "やれるタスクはもうないぜ！全部クリア済みだ" });
+
       return JSON.stringify({
-        tasks: shown.map((p) => ({
-          subject: p.subject,
-          partName: p.partName,
-          minutes: p.estimatedMinutes,
-          priority: p.priority,
-        })),
-        totalRemaining: parts.length,
+        todayTasks: allTodayTasks,
+        upcomingTasks: upcomingList,
+        allTodayDone: allDone,
       });
     }
 
@@ -320,11 +366,11 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
       const functionCall = candidate?.content?.parts?.find((p) => p.functionCall)?.functionCall;
       if (!functionCall) break;
 
+      const fnArgs = (functionCall.args as Record<string, unknown>) ?? {};
       functionCalls.push(functionCall.name);
-      const fnResult = await this.executeFunctionCall(
-        functionCall.name,
-        (functionCall.args as Record<string, unknown>) ?? {},
-      );
+      console.log(`[chat:fn] ${functionCall.name} in: ${JSON.stringify(fnArgs)}`);
+      const fnResult = await this.executeFunctionCall(functionCall.name, fnArgs);
+      console.log(`[chat:fn] ${functionCall.name} out: ${fnResult}`);
       response = await chat.sendMessage([
         {
           functionResponse: {

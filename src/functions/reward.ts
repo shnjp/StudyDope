@@ -86,9 +86,43 @@ export async function processRewardForCompletion(
   originalPriority?: "normal" | "bonus",
   /** 今回のバッチで完了したnormalタスクの累計数（3件ボーナス判定用） */
   normalCompletedCount?: number,
+  /** マスト進捗（半分完了判定用）: done=現在の完了数, prevDone=今回の完了前の完了数, total=総数 */
+  mustProgress?: { done: number; prevDone: number; total: number },
+  /** 今回のバッチで完了した繰越マストの件数 */
+  carryOverMustCount?: number,
+  /** 全タスク（must+normal+bonus+bigup）が完了したか */
+  allTasksCompleted?: boolean,
 ): Promise<{ points: number; type: string; newBalance: number }[]> {
   const settings = await readRewardSettings(spreadsheetId);
   const rewards: { points: number; type: string; newBalance: number }[] = [];
+
+  // マスト半分完了ボーナス（土日のみ: 半分到達時に1バッチ目を付与）
+  if (mustProgress && !allMustCompleted) {
+    const dayOfWeek = new Date(
+      new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }),
+    ).getDay();
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+    if (isWeekend && mustProgress.total > 0) {
+      const halfThreshold = Math.ceil(mustProgress.total / 2);
+      // 今回の完了で半分ラインを跨いだ場合のみ付与
+      if (mustProgress.prevDone < halfThreshold && mustProgress.done >= halfThreshold) {
+        const setting = settings.find((s) => s.condition === "マスト半分完了(休日)" && s.enabled);
+        if (setting) {
+          const result = await grantPoints(
+            spreadsheetId,
+            "マスト半分完了(休日)",
+            setting.points,
+            "今日のマスト半分完了",
+          );
+          rewards.push({
+            points: setting.points,
+            type: "マスト半分完了(休日)",
+            newBalance: result.newBalance,
+          });
+        }
+      }
+    }
+  }
 
   // マスト全完了ボーナス（土日は休日設定を優先）
   if (allMustCompleted) {
@@ -162,6 +196,45 @@ export async function processRewardForCompletion(
     }
   }
 
+  // 繰越マスト完了ボーナス（前日繰越のmustタスク1件ごと）
+  if (carryOverMustCount && carryOverMustCount > 0) {
+    const setting = settings.find((s) => s.condition === "繰越マスト完了" && s.enabled);
+    if (setting) {
+      const totalPts = setting.points * carryOverMustCount;
+      const result = await grantPoints(
+        spreadsheetId,
+        "繰越マスト完了",
+        totalPts,
+        `繰越マスト ${carryOverMustCount}件`,
+      );
+      rewards.push({ points: totalPts, type: "繰越マスト完了", newBalance: result.newBalance });
+    }
+  }
+
+  // 全タスク完了ボーナス（休日のみ）
+  if (allTasksCompleted) {
+    const dayOfWeek = new Date(
+      new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }),
+    ).getDay();
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+    if (isWeekend) {
+      const setting = settings.find((s) => s.condition === "全タスク完了(休日)" && s.enabled);
+      if (setting) {
+        const result = await grantPoints(
+          spreadsheetId,
+          "全タスク完了(休日)",
+          setting.points,
+          "今日の全タスク完了",
+        );
+        rewards.push({
+          points: setting.points,
+          type: "全タスク完了(休日)",
+          newBalance: result.newBalance,
+        });
+      }
+    }
+  }
+
   return rewards;
 }
 
@@ -172,6 +245,7 @@ export async function processRewardForCompletion(
 export async function usePoints(
   spreadsheetId: string,
   minutes: number,
+  device: "Switch" | "iPad" = "Switch",
 ): Promise<{ newBalance: number } | null> {
   const currentBalance = await getBalance(spreadsheetId);
   if (currentBalance < minutes) return null; // 残高不足
@@ -180,7 +254,7 @@ export async function usePoints(
   const now = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
 
   await appendSheet(spreadsheetId, `${REWARD_SHEET}!A:E`, [
-    [now, "ポイント使用", String(-minutes), String(newBalance), `Switch ${minutes}分`],
+    [now, "ポイント使用", String(-minutes), String(newBalance), `${device} ${minutes}分`],
   ]);
 
   return { newBalance };

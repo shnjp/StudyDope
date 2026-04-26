@@ -48,7 +48,14 @@ const pointCheckCommand = new SlashCommandBuilder()
 
 const pointUseCommand = new SlashCommandBuilder()
   .setName("ポイント使う")
-  .setDescription("ポイントを使ってSwitchの時間を延長する")
+  .setDescription("ポイントを使ってゲーム/iPadの時間を延長する")
+  .addStringOption((option) =>
+    option
+      .setName("対象")
+      .setDescription("延長するデバイス")
+      .setRequired(true)
+      .addChoices({ name: "Switch", value: "switch" }, { name: "iPad", value: "ipad" }),
+  )
   .addIntegerOption((option) =>
     option
       .setName("分数")
@@ -183,7 +190,7 @@ export async function startBot(): Promise<void> {
       await interaction.deferReply();
       const balance = await getBalance(spreadsheetId);
       await interaction.editReply(
-        `残高チェック、ドロップするぜ🎤\n今のストック: **${balance}pt**（= Switch ${balance}分分）\n\n使いたいときは「/ポイント使う [分数]」でコールしな👊`,
+        `残高チェック、ドロップするぜ🎤\n今のストック: **${balance}pt**（= ${balance}分）\n\n使いたいときは「/ポイント使う」でSwitch or iPadを選んでコールしな👊`,
       );
       return;
     }
@@ -196,9 +203,10 @@ export async function startBot(): Promise<void> {
         return;
       }
       await interaction.deferReply();
+      const target = interaction.options.getString("対象", true);
       const minutes = interaction.options.getInteger("分数", true);
 
-      const result = await usePoints(spreadsheetId, minutes);
+      const result = await usePoints(spreadsheetId, minutes, target === "ipad" ? "iPad" : "Switch");
       if (!result) {
         const balance = await getBalance(spreadsheetId);
         await interaction.editReply(
@@ -207,6 +215,23 @@ export async function startBot(): Promise<void> {
         return;
       }
 
+      if (target === "ipad") {
+        // iPad: 親に通知して手動でスクリーンタイム解放してもらう
+        await interaction.editReply(
+          `${minutes}pt使ったぜ！残高: ${result.newBalance}pt\n\n親に「iPad ${minutes}分解放してくれ」って連絡したぜ📱 ちょい待ちな！`,
+        );
+        if (parentUserId) {
+          const channel = interaction.channel;
+          if (channel && "send" in channel) {
+            await channel.send(
+              `<@${parentUserId}> 📱 iPad スクリーンタイム解放リクエスト！\n${minutes}分間の解放をお願いします（${minutes}pt消費済み）`,
+            );
+          }
+        }
+        return;
+      }
+
+      // Switch: 自動制御
       try {
         const switchClient = createSwitchClient();
         const devices = await switchClient.getDevices();
@@ -383,8 +408,58 @@ export async function startBot(): Promise<void> {
         );
         rewardResults.push(...r);
       }
-      if (allMustCompleted) {
-        const r = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
+      const rewardAllTasks = [
+        ...updatedHomework.must,
+        ...updatedHomework.normal,
+        ...updatedHomework.bonus,
+        ...updatedHomework.bigup,
+      ];
+      const allTasksCompleted =
+        rewardAllTasks.length > 0 && rewardAllTasks.every((t) => t.status === "完了");
+      const carryOverMustCount =
+        target.priority === "must" && target.note?.includes("前日繰越") ? 1 : 0;
+
+      if (target.priority === "must") {
+        const r = await processRewardForCompletion(
+          spreadsheetId,
+          "must",
+          allMustCompleted,
+          "",
+          "",
+          undefined,
+          undefined,
+          { done: mustDone, prevDone: mustDone - 1, total: mustTotal },
+          carryOverMustCount,
+          allTasksCompleted,
+        );
+        rewardResults.push(...r);
+      } else if (allMustCompleted) {
+        const r = await processRewardForCompletion(
+          spreadsheetId,
+          "must",
+          true,
+          "",
+          "",
+          undefined,
+          undefined,
+          undefined,
+          0,
+          allTasksCompleted,
+        );
+        rewardResults.push(...r);
+      } else if (allTasksCompleted) {
+        const r = await processRewardForCompletion(
+          spreadsheetId,
+          "must",
+          false,
+          "",
+          "",
+          undefined,
+          undefined,
+          undefined,
+          0,
+          true,
+        );
         rewardResults.push(...r);
       }
       const rewards = rewardResults.map((r) => `+${r.points}pt (${r.type})`);
@@ -592,6 +667,7 @@ export async function startBot(): Promise<void> {
 
     // 画像チェックパイプライン（内容一致チェック等）
     const images: ImageInput[] = imageUrls.map((url) => ({ type: "url" as const, url }));
+    console.log(`[photo] 受信 ${images.length}枚: ${imageUrls.join(", ")}`);
     const pipeline = new ImageCheckPipeline().add(new ContentMatchCheck(analyzer));
     try {
       const checkReport = await pipeline.run(images, {
@@ -599,6 +675,9 @@ export async function startBot(): Promise<void> {
         expectedTasks: toComplete.map((t) => `${t.subject}: ${t.partName}`),
         subject: parsed.subject,
       });
+      console.log(
+        `[photo:check] allPassed:${checkReport.allPassed} results:${JSON.stringify(checkReport.results.map((r) => ({ check: r.checkName, passed: r.passed, reason: r.reason })))}`,
+      );
       if (!checkReport.allPassed) {
         const failReasons = checkReport.results
           .filter((r) => !r.passed)
@@ -609,7 +688,8 @@ export async function startBot(): Promise<void> {
         );
         return;
       }
-    } catch {
+    } catch (err) {
+      console.error("[photo:check] パイプラインエラー:", err);
       // チェック失敗時は続行（写真解析で判定）
     }
 
@@ -621,6 +701,9 @@ export async function startBot(): Promise<void> {
       const analysis = await analyzer.analyzeHomework(
         images,
         `この写真は子供の宿題です。\n\n以下のタスクが完了しているか、写真を見て判定してください:\n${taskListForPrompt}\n\ncompletedはタスクが実際に取り組まれている証拠が写真に写っている場合のみtrueにしてください。`,
+      );
+      console.log(
+        `[photo:analyze] tasks:${JSON.stringify(analysis.tasks.map((t) => ({ part: t.partName, completed: t.completed, error: t.hasErrorMark, copying: t.suspectedCopying })))}`,
       );
 
       const verified: HomeworkTask[] = [];
@@ -636,7 +719,8 @@ export async function startBot(): Promise<void> {
       if (verified.length > 0) {
         toComplete = verified;
       }
-    } catch {
+    } catch (err) {
+      console.error("[photo:analyze] AI解析エラー:", err);
       // AI解析失敗時はテキスト特定分をそのまま完了にする
     }
 
@@ -729,8 +813,34 @@ export async function startBot(): Promise<void> {
         rewards.push(...r);
       }
     }
-    if (allMustCompleted) {
-      const r = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
+    // マスト進捗による報酬（半分完了 / 全完了 / 繰越マスト / 全タスク完了）
+    const mustCompletedNow = toComplete.filter((t) => t.priority === "must").length;
+    const carryOverMustCount = toComplete.filter(
+      (t) => t.priority === "must" && t.note?.includes("前日繰越"),
+    ).length;
+    const rewardAllTasks = [
+      ...updatedHomework.must,
+      ...updatedHomework.normal,
+      ...updatedHomework.bonus,
+      ...updatedHomework.bigup,
+    ];
+    const allTasksCompleted =
+      rewardAllTasks.length > 0 && rewardAllTasks.every((t) => t.status === "完了");
+    if (mustCompletedNow > 0 || allMustCompleted || allTasksCompleted) {
+      const r = await processRewardForCompletion(
+        spreadsheetId,
+        "must",
+        allMustCompleted,
+        "",
+        "",
+        undefined,
+        undefined,
+        mustCompletedNow > 0
+          ? { done: mustDone, prevDone: mustDone - mustCompletedNow, total: mustTotal }
+          : undefined,
+        carryOverMustCount,
+        allTasksCompleted,
+      );
       rewards.push(...r);
     }
 
@@ -1067,8 +1177,34 @@ async function processOfflineMessages(
           rewards.push(...r);
         }
       }
-      if (allMustCompleted) {
-        const r = await processRewardForCompletion(spreadsheetId, "must", true, "", "");
+      // マスト進捗による報酬（半分完了 / 全完了 / 繰越マスト / 全タスク完了）
+      const mustCompletedNow = toComplete.filter((t) => t.priority === "must").length;
+      const carryOverMustCount = toComplete.filter(
+        (t) => t.priority === "must" && t.note?.includes("前日繰越"),
+      ).length;
+      const rewardAllTasks = [
+        ...updatedHomework.must,
+        ...updatedHomework.normal,
+        ...updatedHomework.bonus,
+        ...updatedHomework.bigup,
+      ];
+      const allTasksCompleted =
+        rewardAllTasks.length > 0 && rewardAllTasks.every((t) => t.status === "完了");
+      if (mustCompletedNow > 0 || allMustCompleted || allTasksCompleted) {
+        const r = await processRewardForCompletion(
+          spreadsheetId,
+          "must",
+          allMustCompleted,
+          "",
+          "",
+          undefined,
+          undefined,
+          mustCompletedNow > 0
+            ? { done: mustDone, prevDone: mustDone - mustCompletedNow, total: mustTotal }
+            : undefined,
+          carryOverMustCount,
+          allTasksCompleted,
+        );
         rewards.push(...r);
       }
 

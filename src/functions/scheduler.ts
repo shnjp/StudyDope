@@ -708,7 +708,14 @@ export async function generateSchedule(
     ]);
 
     if (rows.length > 0) {
-      await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, rows);
+      // appendSheet はクリアで生じた空行にオフセット追記する場合があるため、
+      // 既存データ末尾の次の行に writeSheet で明示的に書き込む
+      const startRow = existingHomework.length + 1;
+      await writeSheet(
+        spreadsheetId,
+        `${HOMEWORK_SHEET}!A${startRow}:I${startRow + rows.length - 1}`,
+        rows,
+      );
     }
   }
 

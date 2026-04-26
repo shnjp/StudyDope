@@ -97,10 +97,11 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
     ],
     defaultData: [
       {
-        range: "A2:C5",
+        range: "A2:C6",
         values: [
           ["マスト全完了", "30", "TRUE"],
-          ["マスト全完了(休日)", "45", "TRUE"],
+          ["マスト全完了(休日)", "30", "TRUE"],
+          ["マスト半分完了(休日)", "30", "TRUE"],
           ["普通タスク完了", "5", "TRUE"],
           ["努力目標タスク完了", "10", "TRUE"],
         ],
