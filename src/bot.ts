@@ -21,6 +21,7 @@ import {
   getTodayHomework,
   getUpcomingTasks,
 } from "./functions/daily-homework.js";
+import { matchTasksByName } from "./functions/match-tasks.js";
 import { createSwitchClient } from "./functions/nintendo-switch.js";
 import {
   getBalance,
@@ -587,16 +588,7 @@ export async function startBot(): Promise<void> {
     }
 
     // マッチしたタスクを収集
-    let toComplete: HomeworkTask[] = [];
-    for (const taskName of parsed.matchedTasks) {
-      const matched = remaining.find(
-        (t) =>
-          t.partName === taskName ||
-          `${t.subject}: ${t.partName}` === taskName ||
-          taskName.endsWith(t.partName),
-      );
-      if (matched && !toComplete.includes(matched)) toComplete.push(matched);
-    }
+    let toComplete: HomeworkTask[] = matchTasksByName(parsed.matchedTasks, remaining);
 
     if (toComplete.length === 0 && parsed.subject) {
       toComplete = remaining.filter((t) => t.subject === parsed.subject);
@@ -609,15 +601,7 @@ export async function startBot(): Promise<void> {
       if (upcoming.length > 0) {
         const reParsed = await analyzer.parseHomeworkReport(text, upcomingNames);
         if (!reParsed.unclear) {
-          for (const taskName of reParsed.matchedTasks) {
-            const matched = upcoming.find(
-              (t) =>
-                t.partName === taskName ||
-                `${t.subject}: ${t.partName}` === taskName ||
-                taskName.endsWith(t.partName),
-            );
-            if (matched && !toComplete.includes(matched)) toComplete.push(matched);
-          }
+          toComplete = matchTasksByName(reParsed.matchedTasks, upcoming);
           if (toComplete.length === 0 && reParsed.subject) {
             toComplete = upcoming.filter((t) => t.subject === reParsed.subject);
           }
