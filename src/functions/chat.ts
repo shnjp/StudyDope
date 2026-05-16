@@ -72,8 +72,14 @@ const CHAT_SYSTEM_INSTRUCTION = `あなたは「ドープ師匠」というラ�
 子供の勉強を応援するBotですが、雑談にも気軽に付き合います。
 短く（1〜3行）返答してください。絵文字は控えめに使います。
 
-ツールが使えます。子供が「他にやれることある？」「もっとやるものない？」「ポイント稼ぎたい」「暇」などと言ったら、get_available_tasksを呼んで提案してください。
+ツールが使えます。子供が「他にやれることある？」「もっとやるものない？」「何かタスクは？」「ポイント稼ぎたい」「暇」などと言ったら、get_available_tasksを呼んで提案してください。
 タスクを提案するときは、科目・パート名と一緒に「何ポイントもらえるか」も必ず伝えてください（例: 「算数 基本問題5 → 3pt」）。
+
+レスポンスの読み方:
+- mustGate: true なら今日のマストがまだ残っている。BIGUPや他のタスクは案内せず、mustRemaining(マスト残り)を一覧で示して「まずマストを終わらせよう」と促す。
+- mustGate が無い（false/未指定）ときは todayTasks をポイント付きで提案。BIGUPには過去のやり残しも含まれているので「過去にやり残してたやつ」「マスト終わったから残ってたBIGUPで稼ぐチャンス」のように軽くフックを付けてもいい。
+- todayTasks が空で upcomingTasks があれば「先取りで明日以降のタスクもやれる」と案内。
+
 ポイントについて聞かれたらget_point_balanceを呼んで正確な残高を教えてください。
 
 StudyDopeやドープ師匠の仕組みについて聞かれたら、下記の情報をもとに丁寧に教えてあげてください。ラッパー口調は軽めでOKです。
@@ -218,8 +224,28 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
       const { getTodayHomework, getUpcomingTasks } = await import("./daily-homework.js");
       const hw = await getTodayHomework(this.spreadsheetId);
 
-      // 今日のNormal/BigUpの未完了タスク
-      const todayTasks = [...hw.normal, ...hw.bigup]
+      const mustTotal = hw.must.length;
+      const mustRemainingTasks = hw.must.filter((t) => t.status !== "完了");
+      const allMustCompleted = mustTotal > 0 && mustRemainingTasks.length === 0;
+      const mustGate = mustTotal > 0 && !allMustCompleted;
+
+      // Mustがまだ残っているならMust優先で案内し、BIGUP等は出さない
+      if (mustGate) {
+        const remaining = mustRemainingTasks.slice(0, limit).map((t) => ({
+          subject: t.subject,
+          partName: t.partName,
+          minutes: t.estimatedMinutes,
+          priority: t.priority,
+        }));
+        return JSON.stringify({
+          mustRemaining: remaining,
+          mustGate: true,
+          message: "まずは今日のマストを片付けな。終わったらBIGUPでポイント稼げるぜ",
+        });
+      }
+
+      // 今日のNormalの未完了タスク
+      const normalTasks = hw.normal
         .filter((t) => t.status !== "完了")
         .map((t) => ({
           subject: t.subject,
@@ -227,6 +253,18 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
           minutes: t.estimatedMinutes,
           priority: t.priority,
           points: this.pointsForPriority(t.priority),
+        }));
+
+      // BIGUPはMust全完了 or Must無しのときだけ案内（過去のやり残し含む）
+      const bigupTasks = hw.bigup
+        .filter((t) => t.status !== "完了")
+        .map((t) => ({
+          subject: t.subject,
+          partName: t.partName,
+          minutes: t.estimatedMinutes,
+          priority: t.priority,
+          points: this.pointsForPriority(t.priority),
+          note: t.note ?? "",
         }));
 
       // 今日のBonusの未完了タスク
@@ -240,13 +278,13 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
           points: this.pointsForPriority(t.priority),
         }));
 
-      const allTodayTasks = [...todayTasks, ...bonusTasks].slice(0, limit);
+      const allTodayTasks = [...normalTasks, ...bigupTasks, ...bonusTasks].slice(0, limit);
 
       // 今日のタスクが全完了なら先取りタスクも提案
       const allDone = [...hw.must, ...hw.normal, ...hw.bonus, ...hw.bigup].every(
         (t) => t.status === "完了",
       );
-      let upcomingList: typeof allTodayTasks = [];
+      let upcomingList: typeof normalTasks = [];
       if (allDone || allTodayTasks.length === 0) {
         const upcoming = await getUpcomingTasks(this.spreadsheetId);
         upcomingList = upcoming.slice(0, limit).map((t) => ({
@@ -265,6 +303,7 @@ JSONで返答: {"isRelevant": true/false, "isStudy": true/false}`,
         todayTasks: allTodayTasks,
         upcomingTasks: upcomingList,
         allTodayDone: allDone,
+        allMustCompleted,
       });
     }
 

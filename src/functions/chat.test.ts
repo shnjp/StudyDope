@@ -185,6 +185,109 @@ describe("ChatResponder.executeFunctionCall (get_available_tasks)", () => {
     expect(result.upcomingTasks[0].points).toBe(3);
   });
 
+  it("Mustが残っている時はBIGUPを案内せずmustGateを返す", async () => {
+    const { getTodayHomework } = await import("./daily-homework.js");
+    (getTodayHomework as any).mockResolvedValue({
+      date: "2026-04-26",
+      must: [
+        {
+          rowIndex: 2,
+          date: "2026-04-26",
+          subject: "算数",
+          textbookId: "T01",
+          partName: "基礎トレ",
+          estimatedMinutes: 15,
+          priority: "must",
+          status: "未着手",
+        },
+        {
+          rowIndex: 3,
+          date: "2026-04-26",
+          subject: "国語",
+          textbookId: "T02",
+          partName: "漢字",
+          estimatedMinutes: 10,
+          priority: "must",
+          status: "完了",
+        },
+      ],
+      normal: [
+        {
+          rowIndex: 4,
+          date: "2026-04-26",
+          subject: "算数",
+          textbookId: "T03",
+          partName: "確認1",
+          estimatedMinutes: 20,
+          priority: "normal",
+          status: "未着手",
+        },
+      ],
+      bonus: [],
+      bigup: [
+        {
+          rowIndex: 5,
+          date: "2026-04-26",
+          subject: "理科",
+          textbookId: "T04",
+          partName: "やり残し問題",
+          estimatedMinutes: 20,
+          priority: "bigup",
+          status: "未着手",
+        },
+      ],
+    });
+
+    const result = await callGetAvailableTasks();
+    expect(result.mustGate).toBe(true);
+    expect(result.mustRemaining).toHaveLength(1);
+    expect(result.mustRemaining[0].partName).toBe("基礎トレ");
+    // BIGUPやnormalは案内しない
+    expect(result.todayTasks).toBeUndefined();
+  });
+
+  it("Must全完了後はBIGUPも案内する", async () => {
+    const { getTodayHomework } = await import("./daily-homework.js");
+    (getTodayHomework as any).mockResolvedValue({
+      date: "2026-04-26",
+      must: [
+        {
+          rowIndex: 2,
+          date: "2026-04-26",
+          subject: "算数",
+          textbookId: "T01",
+          partName: "基礎トレ",
+          estimatedMinutes: 15,
+          priority: "must",
+          status: "完了",
+        },
+      ],
+      normal: [],
+      bonus: [],
+      bigup: [
+        {
+          rowIndex: 3,
+          date: "2026-04-26",
+          subject: "理科",
+          textbookId: "T04",
+          partName: "やり残し問題",
+          estimatedMinutes: 20,
+          priority: "bigup",
+          status: "未着手",
+          note: "BIGUP(未スケジュール)",
+        },
+      ],
+    });
+
+    const result = await callGetAvailableTasks();
+    expect(result.mustGate).toBeUndefined();
+    expect(result.allMustCompleted).toBe(true);
+    expect(result.todayTasks).toHaveLength(1);
+    expect(result.todayTasks[0].partName).toBe("やり残し問題");
+    expect(result.todayTasks[0].points).toBe(10); // bigup → 10pt
+    expect(result.todayTasks[0].note).toBe("BIGUP(未スケジュール)");
+  });
+
   it("やれるタスクが何もない場合のメッセージ", async () => {
     const { getTodayHomework } = await import("./daily-homework.js");
     const { getUpcomingTasks } = await import("./daily-homework.js");
