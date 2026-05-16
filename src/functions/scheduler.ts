@@ -45,6 +45,16 @@ export type ScheduleResult = {
 /** 毎日系タスクのキーワード */
 const DAILY_TASK_KEYWORDS = ["デイリーステップ", "基礎力トレーニング", "漢字の学習", "言葉ナビ"];
 
+/**
+ * 「もらったテキスト」に親行を持ち、サイクル内で日割り配分されるデイリー系パートのキーワード。
+ * これらは子供の宿題1行を完了しても親行を完了化してはいけない（サイクル全日が完了して
+ * 初めて親完了とみなす）。
+ *
+ * 基礎力トレーニング・言葉ナビは textbook-template.ts の DAILY_TASKS で「テキスト無関係の
+ * 毎日タスク」として別管理されており、もらったテキストに親行を持たないためここには含めない。
+ */
+export const TEXTBOOK_BOUND_DAILY_KEYWORDS = ["デイリーステップ", "漢字の学習"];
+
 function isDailyTask(partName: string): boolean {
   return DAILY_TASK_KEYWORDS.some((kw) => partName.includes(kw));
 }
@@ -395,7 +405,7 @@ export function assignPartsToCycles(
 
   // Step 2: サイクル内配分
   const assignedPartKeys = new Set<string>();
-  const dailyCycleKeywords = ["デイリーステップ", "漢字の学習", "言葉ナビ"];
+  const dailyCycleKeywords = TEXTBOOK_BOUND_DAILY_KEYWORDS;
 
   for (const cycle of cycles) {
     if (cycle.availableDays.length === 0) continue;
@@ -633,6 +643,14 @@ export async function generateSchedule(
   const completedKeys = new Set<string>();
   const rowsToClear: number[] = [];
 
+  // 「日割り配分系（textbookId空の毎日タスク・テキスト紐づきのデイリーステップ/漢字の学習）」は
+  // 1日分の完了が翌日以降のタスクに影響しないよう、日付込みキーで判定する。
+  const completedKeyFor = (textbookId: string, date: string, partName: string): string => {
+    const isDailyBound =
+      !textbookId || TEXTBOOK_BOUND_DAILY_KEYWORDS.some((kw) => partName.includes(kw));
+    return isDailyBound ? `${date}::${textbookId}::${partName}` : `${textbookId}::${partName}`;
+  };
+
   for (let i = 1; i < existingHomework.length; i++) {
     const r = existingHomework[i];
     if (!r[0]) continue;
@@ -640,8 +658,8 @@ export async function generateSchedule(
     if (date < startDate || date >= endDate) continue;
 
     const textbookId = r[2] ?? "";
-    // 毎日タスク（textbookId空）は日付込みのキーで判定（日ごとに別タスク）
-    const key = textbookId ? `${textbookId}::${r[3]}` : `${date}::${r[3]}`;
+    const partName = r[3] ?? "";
+    const key = completedKeyFor(textbookId, date, partName);
     const status = r[6] ?? "";
 
     if (status === "完了") {
@@ -652,11 +670,7 @@ export async function generateSchedule(
   }
 
   const sorted = [...result.assignments]
-    .filter((a) => {
-      // 毎日タスク（textbookId空）は日付込みキーで判定
-      const key = a.textbookId ? `${a.textbookId}::${a.partName}` : `${a.date}::${a.partName}`;
-      return !completedKeys.has(key);
-    })
+    .filter((a) => !completedKeys.has(completedKeyFor(a.textbookId, a.date, a.partName)))
     .sort((a, b) => a.date.localeCompare(b.date));
 
   if (!dryRun) {
