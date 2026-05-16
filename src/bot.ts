@@ -112,6 +112,14 @@ const pendingCheckCommand = new SlashCommandBuilder()
   .setName("ペンディング確認")
   .setDescription("【親専用】AI判断保留の報告一覧を確認する");
 
+const bigupListCommand = new SlashCommandBuilder()
+  .setName("bigup一覧")
+  .setDescription("BIGUP（やり残し・繰越）タスクを一覧表示する");
+
+const bigupRebuildCommand = new SlashCommandBuilder()
+  .setName("bigup再構築")
+  .setDescription("【親専用】過去のやり残しを今日のBIGUPに集約し直す");
+
 const commands = [
   todayTaskCommand,
   pointCheckCommand,
@@ -120,6 +128,8 @@ const commands = [
   taskCompleteCommand,
   taskSkipCommand,
   pendingCheckCommand,
+  bigupListCommand,
+  bigupRebuildCommand,
   debugCommandDef,
 ];
 
@@ -193,6 +203,77 @@ export async function startBot(): Promise<void> {
       await interaction.editReply(
         `残高チェック、ドロップするぜ🎤\n今のストック: **${balance}pt**（= ${balance}分）\n\n使いたいときは「/ポイント使う」でSwitch or iPadを選んでコールしな👊`,
       );
+      return;
+    }
+
+    if (interaction.commandName === "bigup一覧") {
+      await interaction.deferReply();
+      const homework = await getTodayHomework(spreadsheetId);
+      const remaining = homework.bigup.filter((t) => t.status !== "完了");
+      if (remaining.length === 0) {
+        await interaction.editReply("BIGUPは無いぜ。きっちり片付けてる証拠だ💪");
+        return;
+      }
+
+      const tagFor = (note: string | undefined): string => {
+        if (!note) return "";
+        if (note.includes("未スケジュール")) return "[過去のやり残し]";
+        if (note.includes("元bonus")) return "[努力目標→繰越]";
+        if (note.includes("元normal")) return "[普通→繰越]";
+        return "";
+      };
+      const ptFor = (note: string | undefined): number => {
+        const m = note?.match(/BIGUP\(元(normal|bonus)/);
+        return m?.[1] === "bonus" ? 10 : 3;
+      };
+
+      // 科目ごとにグループ化
+      const bySubject = new Map<string, typeof remaining>();
+      for (const t of remaining) {
+        if (!bySubject.has(t.subject)) bySubject.set(t.subject, []);
+        bySubject.get(t.subject)!.push(t);
+      }
+
+      const lines: string[] = [];
+      lines.push("🟣 BIGUP（やり残し・繰越）");
+      lines.push("━━━━━━━━━━━━━━");
+
+      let totalMin = 0;
+      let totalPt = 0;
+      for (const [subject, tasks] of bySubject) {
+        lines.push("");
+        lines.push(`【${subject}】`);
+        for (const t of tasks) {
+          const pt = ptFor(t.note);
+          const tag = tagFor(t.note);
+          const tagPart = tag ? ` ${tag}` : "";
+          lines.push(`  ・${t.partName} (${t.estimatedMinutes}分) → ${pt}pt${tagPart}`);
+          totalMin += t.estimatedMinutes;
+          totalPt += pt;
+        }
+      }
+
+      lines.push("");
+      lines.push(`合計: ${remaining.length}件 / 約${totalMin}分 / 全部やったら +${totalPt}pt`);
+
+      const mustDone = homework.must.filter((t) => t.status === "完了").length;
+      const mustTotal = homework.must.length;
+      lines.push("");
+      if (mustTotal > 0 && mustDone < mustTotal) {
+        lines.push("⚠️ マスト残ってるぜ。先にそっち片付けな！");
+      } else {
+        lines.push("マスト終わってる、BIGUPでポイント稼ぐチャンスだ🔥");
+      }
+
+      // Discord 2000文字制限対策
+      const reply = lines.join("\n");
+      if (reply.length > 1950) {
+        await interaction.editReply(
+          `${reply.slice(0, 1900)}\n…（多すぎて省略）合計${remaining.length}件`,
+        );
+      } else {
+        await interaction.editReply(reply);
+      }
       return;
     }
 
@@ -500,6 +581,33 @@ export async function startBot(): Promise<void> {
       return;
     }
 
+    if (interaction.commandName === "bigup再構築") {
+      if (!isParent(userId)) {
+        await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
+        return;
+      }
+      await interaction.deferReply({ ephemeral: true });
+      const before = await getTodayHomework(spreadsheetId);
+      const beforeBigupCount = before.bigup.length;
+      try {
+        await carryOverUnfinishedTasks(spreadsheetId);
+      } catch (err) {
+        console.error("[bigup再構築] エラー:", err);
+        await interaction.editReply(`再構築でエラーが発生したぜ: ${(err as Error).message}`);
+        return;
+      }
+      const after = await getTodayHomework(spreadsheetId);
+      const added = after.bigup.length - beforeBigupCount;
+      const lines: string[] = [];
+      lines.push("🔧 BIGUP再構築 完了");
+      lines.push(`  追加: ${added}件 / 今日のBIGUP合計: ${after.bigup.length}件`);
+      if (after.bigup.length > 0) {
+        lines.push("\n`/bigup一覧` で内容を確認できるぜ👊");
+      }
+      await interaction.editReply(lines.join("\n"));
+      return;
+    }
+
     if (interaction.commandName === "debug") {
       if (!isParent(userId)) {
         await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
@@ -783,7 +891,7 @@ export async function startBot(): Promise<void> {
         );
         rewards.push(...r);
       } else if (task.priority === "bigup") {
-        const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)\)/);
+        const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)/);
         const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
         const r = await processRewardForCompletion(
           spreadsheetId,
@@ -1147,7 +1255,7 @@ async function processOfflineMessages(
           );
           rewards.push(...r);
         } else if (task.priority === "bigup") {
-          const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)\)/);
+          const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)/);
           const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
           const r = await processRewardForCompletion(
             spreadsheetId,
