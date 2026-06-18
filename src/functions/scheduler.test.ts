@@ -1,11 +1,19 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   type TextbookRow,
   assignPartsToDays,
   buildAvailableDays,
   formatLocalDate,
   generateDateRange,
+  readDayTypeLimits,
 } from "./scheduler.js";
+import { readSheet } from "./spreadsheet.js";
+
+vi.mock("./spreadsheet.js", () => ({
+  readSheet: vi.fn(),
+  writeSheet: vi.fn(),
+  appendSheet: vi.fn(),
+}));
 
 // ---- ヘルパー ----
 
@@ -81,6 +89,45 @@ describe("buildAvailableDays", () => {
     const calendarMap = new Map([["2026-03-25", "3月度復習テスト"]]);
     const result = buildAvailableDays(["2026-03-25"], calendarMap, dayTypeLimits);
     expect(result).toEqual([{ date: "2026-03-25", remainingMinutes: 0 }]);
+  });
+});
+
+// ---- readDayTypeLimits ----
+
+describe("readDayTypeLimits", () => {
+  // 実シート構成: A列=タイプ名, B列=説明, C列=学習時間上限（分）
+  it("設定シートのC列から日程タイプ上限を読む（ヘッダー行は除外）", async () => {
+    vi.mocked(readSheet).mockResolvedValue([
+      ["タイプ名", "説明", "学習時間上限（分）"], // ヘッダー行（C列が数値でない）
+      ["平日", "通常の平日（デフォルト）", "90"],
+      ["塾あり", "塾の授業がある日", "60"],
+      ["休日", "土日・祝日", "120"],
+    ]);
+    const limits = await readDayTypeLimits("dummy-id");
+    expect(limits.size).toBe(3);
+    expect(limits.get("平日")).toBe(90);
+    expect(limits.get("塾あり")).toBe(60);
+    expect(limits.get("休日")).toBe(120);
+    // C列が数値でないヘッダー行は除外される
+    expect(limits.has("タイプ名")).toBe(false);
+  });
+
+  it("設定シートの A14:C25 を読む（分数はC列）", async () => {
+    vi.mocked(readSheet).mockResolvedValue([["平日", "通常の平日", "90"]]);
+    await readDayTypeLimits("sheet-1");
+    expect(vi.mocked(readSheet)).toHaveBeenCalledWith("sheet-1", "設定!A14:C25");
+  });
+
+  it("名前が空、またはC列が数値でない行は無視する", async () => {
+    vi.mocked(readSheet).mockResolvedValue([
+      ["平日", "通常の平日", "90"],
+      ["メモ", "雑記", "あとで決める"],
+      ["", "", ""],
+      ["", "名前なし", "120"],
+    ]);
+    const limits = await readDayTypeLimits("x");
+    expect(limits.size).toBe(1);
+    expect(limits.get("平日")).toBe(90);
   });
 });
 

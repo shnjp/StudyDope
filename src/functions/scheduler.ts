@@ -84,11 +84,15 @@ export function generateDateRange(startDate: string, endDate: string): string[] 
 
 /** 設定シートから日程タイプ定義を読む */
 export async function readDayTypeLimits(spreadsheetId: string): Promise<Map<string, number>> {
+  // 日程タイプ定義テーブル: A列=タイプ名, B列=説明, C列=学習時間上限（分）。
+  // ヘッダー行（C列が数値でない）は数値チェックで除外される。
   const rows = await readSheet(spreadsheetId, `${SETTINGS_SHEET}!A14:C25`);
   const map = new Map<string, number>();
   for (const row of rows) {
-    if (row[0] && row[2]) {
-      map.set(row[0], Number.parseInt(row[2], 10));
+    const name = row[0];
+    const minutes = Number.parseInt(row[2], 10);
+    if (name && Number.isFinite(minutes)) {
+      map.set(name, minutes);
     }
   }
   return map;
