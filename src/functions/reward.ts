@@ -1,13 +1,10 @@
+import { readCalendar, readDayTypePoints } from "./scheduler.js";
 import { appendSheet, readSheet } from "./spreadsheet.js";
 
 const REWARD_SHEET = "褒美ポイント";
-const REWARD_SETTINGS_SHEET = "ご褒美設定";
-
-export type RewardSetting = {
-  condition: string;
-  points: number;
-  enabled: boolean;
-};
+const SETTINGS_SHEET = "設定";
+/** 設定シート「# ご褒美ポイント」セクションの読み取り範囲（条件→ポイントの2列） */
+const REWARD_POINTS_RANGE = "A26:B40";
 
 export type RewardEntry = {
   datetime: string;
@@ -17,17 +14,29 @@ export type RewardEntry = {
   note: string;
 };
 
-/** ご褒美設定を読む */
-export async function readRewardSettings(spreadsheetId: string): Promise<RewardSetting[]> {
-  const rows = await readSheet(spreadsheetId, `${REWARD_SETTINGS_SHEET}!A:C`);
-  return rows
-    .slice(1)
-    .filter((r) => r[0])
-    .map((r) => ({
-      condition: r[0],
-      points: Number.parseInt(r[1], 10) || 0,
-      enabled: r[2] === "TRUE",
-    }));
+/**
+ * ご褒美ポイント設定（設定シートの「# ご褒美ポイント」セクション）を読む。
+ * @returns 条件名→ポイントの Map（ポイント0または空欄は無効扱い）
+ */
+export async function readRewardSettings(spreadsheetId: string): Promise<Map<string, number>> {
+  const rows = await readSheet(spreadsheetId, `${SETTINGS_SHEET}!${REWARD_POINTS_RANGE}`);
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    const condition = row[0];
+    const points = Number.parseInt(row[1], 10);
+    if (condition && Number.isFinite(points)) {
+      map.set(condition, points);
+    }
+  }
+  return map;
+}
+
+/** 当日の日程タイプを年間スケジュールから取得（見つからなければ「平日」） */
+async function getTodayDayType(spreadsheetId: string): Promise<string> {
+  const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }));
+  const todayStr = `${now.getFullYear()}/${String(now.getMonth() + 1).padStart(2, "0")}/${String(now.getDate()).padStart(2, "0")}`;
+  const calendar = await readCalendar(spreadsheetId);
+  return calendar.find((d) => d.date === todayStr)?.dayType ?? "平日";
 }
 
 /** 現在の残高を取得（最後の行のD列） */
@@ -94,50 +103,41 @@ export async function processRewardForCompletion(
   allTasksCompleted?: boolean,
 ): Promise<{ points: number; type: string; newBalance: number }[]> {
   const settings = await readRewardSettings(spreadsheetId);
+  const dayType = await getTodayDayType(spreadsheetId);
+  const isHoliday = dayType === "休日";
   const rewards: { points: number; type: string; newBalance: number }[] = [];
 
-  // マスト半分完了ボーナス（土日のみ: 半分到達時に1バッチ目を付与）
-  if (mustProgress && !allMustCompleted) {
-    const dayOfWeek = new Date(
-      new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }),
-    ).getDay();
-    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-    if (isWeekend && mustProgress.total > 0) {
-      const halfThreshold = Math.ceil(mustProgress.total / 2);
-      // 今回の完了で半分ラインを跨いだ場合のみ付与
-      if (mustProgress.prevDone < halfThreshold && mustProgress.done >= halfThreshold) {
-        const setting = settings.find((s) => s.condition === "マスト半分完了(休日)" && s.enabled);
-        if (setting) {
-          const result = await grantPoints(
-            spreadsheetId,
-            "マスト半分完了(休日)",
-            setting.points,
-            "今日のマスト半分完了",
-          );
-          rewards.push({
-            points: setting.points,
-            type: "マスト半分完了(休日)",
-            newBalance: result.newBalance,
-          });
-        }
+  // 有効な（>0）ポイントを取得するヘルパー
+  const getPoints = (condition: string): number => {
+    const pts = settings.get(condition);
+    return pts && pts > 0 ? pts : 0;
+  };
+
+  // マスト半分完了ボーナス（休日のみ: 半分到達時に1バッチ目を付与）
+  if (mustProgress && !allMustCompleted && isHoliday && mustProgress.total > 0) {
+    const halfThreshold = Math.ceil(mustProgress.total / 2);
+    // 今回の完了で半分ラインを跨いだ場合のみ付与
+    if (mustProgress.prevDone < halfThreshold && mustProgress.done >= halfThreshold) {
+      const points = getPoints("マスト半分完了");
+      if (points > 0) {
+        const result = await grantPoints(
+          spreadsheetId,
+          "マスト半分完了",
+          points,
+          "今日のマスト半分完了",
+        );
+        rewards.push({ points, type: "マスト半分完了", newBalance: result.newBalance });
       }
     }
   }
 
-  // マスト全完了ボーナス（土日は休日設定を優先）
+  // マスト全完了ボーナス（日程タイプごとのポイントを付与）
   if (allMustCompleted) {
-    const dayOfWeek = new Date(
-      new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }),
-    ).getDay();
-    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-    const setting = isWeekend
-      ? (settings.find((s) => s.condition === "マスト全完了(休日)" && s.enabled) ??
-        settings.find((s) => s.condition === "マスト全完了" && s.enabled))
-      : settings.find((s) => s.condition === "マスト全完了" && s.enabled);
-    if (setting) {
-      const type = isWeekend ? "マスト全完了(休日)" : "マスト全完了";
-      const result = await grantPoints(spreadsheetId, type, setting.points, "今日のマスト全完了");
-      rewards.push({ points: setting.points, type, newBalance: result.newBalance });
+    const dayTypePoints = await readDayTypePoints(spreadsheetId);
+    const points = dayTypePoints.get(dayType) ?? dayTypePoints.get("平日") ?? 0;
+    if (points > 0) {
+      const result = await grantPoints(spreadsheetId, "マスト全完了", points, "今日のマスト全完了");
+      rewards.push({ points, type: "マスト全完了", newBalance: result.newBalance });
     }
   }
 
@@ -146,30 +146,25 @@ export async function processRewardForCompletion(
     completedPriority === "normal" ||
     (completedPriority === "bigup" && originalPriority === "normal");
   if (isNormalCompletion) {
-    const setting = settings.find((s) => s.condition === "普通タスク完了" && s.enabled);
-    if (setting) {
+    const points = getPoints("普通タスク完了");
+    if (points > 0) {
       const label = completedPriority === "bigup" ? "BIGUP(普通タスク完了)" : "普通タスク完了";
-      const result = await grantPoints(
-        spreadsheetId,
-        label,
-        setting.points,
-        `${subject} ${partName}`,
-      );
-      rewards.push({ points: setting.points, type: label, newBalance: result.newBalance });
+      const result = await grantPoints(spreadsheetId, label, points, `${subject} ${partName}`);
+      rewards.push({ points, type: label, newBalance: result.newBalance });
     }
 
     // 3件ごとボーナス
     if (normalCompletedCount && normalCompletedCount % 3 === 0) {
-      const bonusSetting = settings.find((s) => s.condition === "普通タスク3件完了" && s.enabled);
-      if (bonusSetting) {
+      const bonusPoints = getPoints("普通タスク3件完了");
+      if (bonusPoints > 0) {
         const result = await grantPoints(
           spreadsheetId,
           "普通タスク3件完了ボーナス",
-          bonusSetting.points,
+          bonusPoints,
           `${normalCompletedCount}件目`,
         );
         rewards.push({
-          points: bonusSetting.points,
+          points: bonusPoints,
           type: "3件完了ボーナス",
           newBalance: result.newBalance,
         });
@@ -182,25 +177,20 @@ export async function processRewardForCompletion(
     completedPriority === "bonus" ||
     (completedPriority === "bigup" && originalPriority === "bonus");
   if (isBonusCompletion) {
-    const setting = settings.find((s) => s.condition === "努力目標タスク完了" && s.enabled);
-    if (setting) {
+    const points = getPoints("努力目標タスク完了");
+    if (points > 0) {
       const label =
         completedPriority === "bigup" ? "BIGUP(努力目標タスク完了)" : "努力目標タスク完了";
-      const result = await grantPoints(
-        spreadsheetId,
-        label,
-        setting.points,
-        `${subject} ${partName}`,
-      );
-      rewards.push({ points: setting.points, type: label, newBalance: result.newBalance });
+      const result = await grantPoints(spreadsheetId, label, points, `${subject} ${partName}`);
+      rewards.push({ points, type: label, newBalance: result.newBalance });
     }
   }
 
   // 繰越マスト完了ボーナス（前日繰越のmustタスク1件ごと）
   if (carryOverMustCount && carryOverMustCount > 0) {
-    const setting = settings.find((s) => s.condition === "繰越マスト完了" && s.enabled);
-    if (setting) {
-      const totalPts = setting.points * carryOverMustCount;
+    const unitPoints = getPoints("繰越マスト完了");
+    if (unitPoints > 0) {
+      const totalPts = unitPoints * carryOverMustCount;
       const result = await grantPoints(
         spreadsheetId,
         "繰越マスト完了",
@@ -212,26 +202,11 @@ export async function processRewardForCompletion(
   }
 
   // 全タスク完了ボーナス（休日のみ）
-  if (allTasksCompleted) {
-    const dayOfWeek = new Date(
-      new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }),
-    ).getDay();
-    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-    if (isWeekend) {
-      const setting = settings.find((s) => s.condition === "全タスク完了(休日)" && s.enabled);
-      if (setting) {
-        const result = await grantPoints(
-          spreadsheetId,
-          "全タスク完了(休日)",
-          setting.points,
-          "今日の全タスク完了",
-        );
-        rewards.push({
-          points: setting.points,
-          type: "全タスク完了(休日)",
-          newBalance: result.newBalance,
-        });
-      }
+  if (allTasksCompleted && isHoliday) {
+    const points = getPoints("全タスク完了");
+    if (points > 0) {
+      const result = await grantPoints(spreadsheetId, "全タスク完了", points, "今日の全タスク完了");
+      rewards.push({ points, type: "全タスク完了", newBalance: result.newBalance });
     }
   }
 

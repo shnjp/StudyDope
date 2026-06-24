@@ -175,6 +175,22 @@ export async function readDayTypeLimits(spreadsheetId: string): Promise<Map<stri
   return map;
 }
 
+/** 設定シートから日程タイプごとのマスト全完了ポイントを読む */
+export async function readDayTypePoints(spreadsheetId: string): Promise<Map<string, number>> {
+  // 日程タイプ定義テーブル: A列=タイプ名, D列=マスト全完了ポイント（pt）。
+  // ヘッダー行（D列が数値でない）は数値チェックで除外される。
+  const rows = await readSheet(spreadsheetId, `${SETTINGS_SHEET}!A14:D25`);
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    const name = row[0];
+    const points = Number.parseInt(row[3], 10);
+    if (name && Number.isFinite(points)) {
+      map.set(name, points);
+    }
+  }
+  return map;
+}
+
 /** 年間スケジュールを読む */
 export async function readCalendar(spreadsheetId: string): Promise<CalendarDay[]> {
   const rows = await readSheet(spreadsheetId, `${SCHEDULE_SHEET}!A:D`);
