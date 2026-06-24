@@ -59,6 +59,83 @@ function isDailyTask(partName: string): boolean {
   return DAILY_TASK_KEYWORDS.some((kw) => partName.includes(kw));
 }
 
+/**
+ * 必須日課（マスト内で最優先配分するタスク）の1件。
+ * 科目 + パート名キーワードで該当パートを特定する。
+ *
+ * 完了判定・報酬は優先度（must/normal/bonus）でこれまで通り扱い、ここは
+ * 「マスト内で先に時間枠を確保する配分順」だけに使う。
+ */
+export type EssentialDaily = { subject: string; partKeyword: string };
+
+/** 設定シートの ESSENTIAL_DAILY が未設定のときに使うデフォルト */
+export const DEFAULT_ESSENTIAL_DAILY: EssentialDaily[] = [
+  { subject: "算数", partKeyword: "基礎力トレーニング" },
+  { subject: "国語", partKeyword: "言葉ナビ" },
+  { subject: "理科", partKeyword: "デイリーステップ" },
+];
+
+/**
+ * 設定シートの ESSENTIAL_DAILY 値をパースする。
+ * 形式: "算数/基礎力トレーニング, 国語/言葉ナビ, 理科/デイリーステップ"
+ * （区切りは "," または "、"、科目とパート名キーワードは "/" で区切る）
+ * 未設定・空・全件不正なら DEFAULT_ESSENTIAL_DAILY を返す。
+ */
+export function parseEssentialDaily(value: string | undefined): EssentialDaily[] {
+  if (!value?.trim()) return DEFAULT_ESSENTIAL_DAILY;
+  const items = value
+    .split(/[,、]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const [subject, partKeyword] = s.split("/").map((x) => x.trim());
+      return subject && partKeyword ? { subject, partKeyword } : null;
+    })
+    .filter((x): x is EssentialDaily => x != null);
+  return items.length > 0 ? items : DEFAULT_ESSENTIAL_DAILY;
+}
+
+/** パートが必須日課に該当するか */
+export function isEssentialDaily(
+  subject: string,
+  partName: string,
+  list: EssentialDaily[],
+): boolean {
+  return list.some((e) => e.subject === subject && partName.includes(e.partKeyword));
+}
+
+/** 日課パートを「必須日課を先に」並べ替える（in-place、安定的に先頭へ寄せる） */
+function sortEssentialFirst<T extends { subject: string; partName: string }>(
+  parts: T[],
+  essential: EssentialDaily[],
+): void {
+  parts.sort((a, b) => {
+    const ae = isEssentialDaily(a.subject, a.partName, essential) ? 0 : 1;
+    const be = isEssentialDaily(b.subject, b.partName, essential) ? 0 : 1;
+    return ae - be;
+  });
+}
+
+/** 日課パートを対象日へ均等配分する（残時間を消費しながら assignments に追加） */
+function spreadDailyAcross(part: TextbookRow, dayRefs: DaySlot[], assignments: Assignment[]): void {
+  if (dayRefs.length === 0) return;
+  const minutesPerDay = Math.ceil(part.estimatedMinutes / dayRefs.length);
+  for (const day of dayRefs) {
+    const allocated = Math.min(minutesPerDay, day.remainingMinutes);
+    if (allocated > 0) {
+      day.remainingMinutes -= allocated;
+      assignments.push({
+        date: day.date,
+        subject: part.subject,
+        textbookId: part.textbookId,
+        partName: part.partName,
+        estimatedMinutes: allocated,
+        priority: part.priority,
+      });
+    }
+  }
+}
+
 // ---- ローカル日付ユーティリティ（JSTセーフ） ----
 
 export function formatLocalDate(d: Date): string {
@@ -145,7 +222,11 @@ type DaySlot = { date: string; remainingMinutes: number };
  * - 毎日系タスク（デイリーステップ、基礎力トレーニング、漢字等）は全日に均等配分
  * - 通常タスクは科目ごとにまとめて、優先度順（must → normal → bonus）に前詰め
  */
-export function assignPartsToDays(parts: TextbookRow[], availableDays: DaySlot[]): ScheduleResult {
+export function assignPartsToDays(
+  parts: TextbookRow[],
+  availableDays: DaySlot[],
+  essential: EssentialDaily[] = DEFAULT_ESSENTIAL_DAILY,
+): ScheduleResult {
   const assignments: Assignment[] = [];
   const unassigned: ScheduleResult["unassigned"] = [];
   const days = availableDays.map((d) => ({ ...d }));
@@ -153,6 +234,9 @@ export function assignPartsToDays(parts: TextbookRow[], availableDays: DaySlot[]
   // 毎日系と通常タスクを分離
   const dailyParts = parts.filter((p) => isDailyTask(p.partName));
   const regularParts = parts.filter((p) => !isDailyTask(p.partName));
+
+  // 必須日課を先に配分して時間枠を確保する（残りのマスト日課は後）
+  sortEssentialFirst(dailyParts, essential);
 
   // ---- 毎日系タスク: 日数で割って各日に配分 ----
   const activeDays = days.filter((d) => d.remainingMinutes > 0);
@@ -371,6 +455,7 @@ export function assignPartsToCycles(
   parts: TextbookRow[],
   cycles: LessonCycle[],
   allDays: DaySlot[],
+  essential: EssentialDaily[] = DEFAULT_ESSENTIAL_DAILY,
 ): ScheduleResult {
   const assignments: Assignment[] = [];
   const unassigned: ScheduleResult["unassigned"] = [];
@@ -407,14 +492,39 @@ export function assignPartsToCycles(
     }
   }
 
-  // Step 2: サイクル内配分
   const assignedPartKeys = new Set<string>();
   const dailyCycleKeywords = TEXTBOOK_BOUND_DAILY_KEYWORDS;
 
+  const cycleDayRefsOf = (cycle: LessonCycle): DaySlot[] =>
+    cycle.availableDays
+      .map((cd) => days.find((d) => d.date === cd.date))
+      .filter((d): d is DaySlot => d != null && d.remainingMinutes > 0);
+
+  // Step 2a: 必須日課を全サイクル横断で先に確保（科目をまたいで最優先）。
+  // ここで配分したパートは assignedPartKeys に入り、Step 2b の通常配分から除外される。
+  for (const cycle of cycles) {
+    if (cycle.availableDays.length === 0) continue;
+    const cycleDayRefs = cycleDayRefsOf(cycle);
+    if (cycleDayRefs.length === 0) continue;
+
+    const essentialDaily = cycleParts.filter(
+      (p) =>
+        p.textbookId === cycle.textbookId &&
+        !assignedPartKeys.has(`${p.textbookId}::${p.partName}`) &&
+        dailyCycleKeywords.some((kw) => p.partName.includes(kw)) &&
+        isEssentialDaily(p.subject, p.partName, essential),
+    );
+    for (const part of essentialDaily) {
+      spreadDailyAcross(part, cycleDayRefs, assignments);
+      assignedPartKeys.add(`${part.textbookId}::${part.partName}`);
+    }
+  }
+
+  // Step 2b: サイクル内配分（残りの日課・デイリーチェック・通常タスク）
   for (const cycle of cycles) {
     if (cycle.availableDays.length === 0) continue;
 
-    // このサイクルに属するパーツ
+    // このサイクルに属するパーツ（必須日課は Step 2a で配分済みのため除外される）
     const partsInCycle = cycleParts.filter(
       (p) =>
         p.textbookId === cycle.textbookId &&
@@ -422,9 +532,7 @@ export function assignPartsToCycles(
     );
 
     // サイクル内のday参照（days配列のポインタを使って残時間を共有）
-    const cycleDayRefs = cycle.availableDays
-      .map((cd) => days.find((d) => d.date === cd.date))
-      .filter((d): d is DaySlot => d != null && d.remainingMinutes > 0);
+    const cycleDayRefs = cycleDayRefsOf(cycle);
 
     if (cycleDayRefs.length === 0) {
       for (const p of partsInCycle) {
@@ -438,7 +546,7 @@ export function assignPartsToCycles(
       continue;
     }
 
-    // カテゴリ分け
+    // カテゴリ分け（必須日課は Step 2a で配分済みのためここには含まれない）
     const dailyInCycle = partsInCycle.filter((p) =>
       dailyCycleKeywords.some((kw) => p.partName.includes(kw)),
     );
@@ -451,21 +559,7 @@ export function assignPartsToCycles(
 
     // デイリー系 → サイクル内均等配分
     for (const part of dailyInCycle) {
-      const minutesPerDay = Math.ceil(part.estimatedMinutes / cycleDayRefs.length);
-      for (const day of cycleDayRefs) {
-        const allocated = Math.min(minutesPerDay, day.remainingMinutes);
-        if (allocated > 0) {
-          day.remainingMinutes -= allocated;
-          assignments.push({
-            date: day.date,
-            subject: part.subject,
-            textbookId: part.textbookId,
-            partName: part.partName,
-            estimatedMinutes: allocated,
-            priority: part.priority,
-          });
-        }
-      }
+      spreadDailyAcross(part, cycleDayRefs, assignments);
       assignedPartKeys.add(`${part.textbookId}::${part.partName}`);
     }
 
@@ -546,7 +640,7 @@ export function assignPartsToCycles(
   // サイクルに割り当てられなかった孤児パーツ → フラット配分にフォールバック
   const orphans = cycleParts.filter((p) => !assignedPartKeys.has(`${p.textbookId}::${p.partName}`));
   if (orphans.length > 0) {
-    const fallback = assignPartsToDays(orphans, days);
+    const fallback = assignPartsToDays(orphans, days, essential);
     assignments.push(...fallback.assignments);
     unassigned.push(...fallback.unassigned);
   }
@@ -609,6 +703,9 @@ export async function generateSchedule(
   const dateRange = generateDateRange(startDate, endDate);
   const availableDays = buildAvailableDays(dateRange, calendarMap, dayTypeLimits);
 
+  // 必須日課（マスト内で先に時間枠を確保するタスク）を設定シートから読む
+  const essential = parseEssentialDaily(await readSetting("ESSENTIAL_DAILY", spreadsheetId));
+
   // サイクル対応: 時間割がある場合はサイクル配分を使用
   let result: ScheduleResult;
   const timetableJson = await readSetting("SAPIX_TIMETABLE_JSON", spreadsheetId);
@@ -618,13 +715,13 @@ export async function generateSchedule(
         timetableJson,
       ) as import("../ai/interface.js").SapixClassTimetable;
       const cycles = buildLessonCycles(calendar, timetable, availableDays, parts);
-      result = assignPartsToCycles(parts, cycles, availableDays);
+      result = assignPartsToCycles(parts, cycles, availableDays, essential);
     } catch {
       console.warn("時間割の解析に失敗、フラット配分にフォールバック");
-      result = assignPartsToDays(parts, availableDays);
+      result = assignPartsToDays(parts, availableDays, essential);
     }
   } else {
-    result = assignPartsToDays(parts, availableDays);
+    result = assignPartsToDays(parts, availableDays, essential);
   }
 
   // 毎日タスク（テキスト無関係）を各日に追加

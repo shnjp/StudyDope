@@ -1,10 +1,16 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
+  DEFAULT_ESSENTIAL_DAILY,
+  type EssentialDaily,
+  type LessonCycle,
   type TextbookRow,
+  assignPartsToCycles,
   assignPartsToDays,
   buildAvailableDays,
   formatLocalDate,
   generateDateRange,
+  isEssentialDaily,
+  parseEssentialDaily,
   readDayTypeLimits,
 } from "./scheduler.js";
 import { readSheet } from "./spreadsheet.js";
@@ -213,5 +219,129 @@ describe("assignPartsToDays", () => {
     const lastRika = subjects.lastIndexOf("理科");
     // 理科が全部先に来て、算数がその後
     expect(lastRika).toBeLessThan(firstSankasu);
+  });
+
+  it("必須日課が同種の非必須日課より先に時間枠を確保する", () => {
+    // 社会デイリーステップ（非必須）と理科デイリーステップ（必須）が10分の枠を奪い合う。
+    // 入力順は社会が先だが、必須の理科が先に確保されるべき。
+    const parts: TextbookRow[] = [
+      makeTask({
+        partName: "デイリーステップ",
+        subject: "社会",
+        textbookId: "540-05",
+        estimatedMinutes: 20,
+      }),
+      makeTask({
+        partName: "デイリーステップ",
+        subject: "理科",
+        textbookId: "530-05",
+        estimatedMinutes: 20,
+      }),
+    ];
+    const days = [{ date: "2026-03-22", remainingMinutes: 10 }];
+    const result = assignPartsToDays(parts, days); // デフォルト必須リスト（理科/デイリーステップ含む）
+
+    const rikaAllocated = result.assignments.some((a) => a.subject === "理科");
+    const shakaiAllocated = result.assignments.some((a) => a.subject === "社会");
+    expect(rikaAllocated).toBe(true);
+    expect(shakaiAllocated).toBe(false);
+  });
+});
+
+// ---- assignPartsToCycles（必須日課の全サイクル横断優先） ----
+
+describe("assignPartsToCycles", () => {
+  function makeCycle(overrides: Partial<LessonCycle> & { textbookId: string }): LessonCycle {
+    return {
+      subject: "理科",
+      dNumber: "05",
+      lessonDate: "2026-03-21",
+      deadlineDate: "2026-03-28",
+      availableDays: [{ date: "2026-03-22", remainingMinutes: 20 }],
+      ...overrides,
+    };
+  }
+
+  it("必須日課が、別科目サイクルの通常マストより先に同じ日の枠を確保する", () => {
+    // 社会サイクルが先に処理される並びでも、理科の必須デイリーステップが
+    // 20分しかない3/22の枠を先取りし、社会の確認問題(must)が押し出される。
+    const parts: TextbookRow[] = [
+      makeTask({
+        partName: "確認問題",
+        subject: "社会",
+        textbookId: "540-05",
+        priority: "must",
+        estimatedMinutes: 20,
+      }),
+      makeTask({
+        partName: "デイリーステップ",
+        subject: "理科",
+        textbookId: "530-05",
+        priority: "must",
+        estimatedMinutes: 20,
+      }),
+    ];
+    const cycles: LessonCycle[] = [
+      makeCycle({ subject: "社会", textbookId: "540-05" }),
+      makeCycle({ subject: "理科", textbookId: "530-05" }),
+    ];
+    const allDays = [{ date: "2026-03-22", remainingMinutes: 20 }];
+
+    const result = assignPartsToCycles(parts, cycles, allDays);
+
+    const assigned = result.assignments.map((a) => `${a.subject}:${a.partName}`);
+    expect(assigned).toContain("理科:デイリーステップ");
+    expect(result.unassigned.map((u) => u.partName)).toContain("確認問題");
+  });
+});
+
+// ---- parseEssentialDaily ----
+
+describe("parseEssentialDaily", () => {
+  it("科目/パート名キーワードのリストをパースする", () => {
+    const result = parseEssentialDaily(
+      "算数/基礎力トレーニング, 国語/言葉ナビ, 理科/デイリーステップ",
+    );
+    expect(result).toEqual([
+      { subject: "算数", partKeyword: "基礎力トレーニング" },
+      { subject: "国語", partKeyword: "言葉ナビ" },
+      { subject: "理科", partKeyword: "デイリーステップ" },
+    ]);
+  });
+
+  it("読点区切りも受け付ける", () => {
+    const result = parseEssentialDaily("算数/基礎力トレーニング、国語/言葉ナビ");
+    expect(result).toEqual([
+      { subject: "算数", partKeyword: "基礎力トレーニング" },
+      { subject: "国語", partKeyword: "言葉ナビ" },
+    ]);
+  });
+
+  it("未設定・空ならデフォルトを返す", () => {
+    expect(parseEssentialDaily(undefined)).toEqual(DEFAULT_ESSENTIAL_DAILY);
+    expect(parseEssentialDaily("")).toEqual(DEFAULT_ESSENTIAL_DAILY);
+    expect(parseEssentialDaily("   ")).toEqual(DEFAULT_ESSENTIAL_DAILY);
+  });
+
+  it("全件不正ならデフォルトを返す", () => {
+    expect(parseEssentialDaily("ゴミ, /, 国語")).toEqual(DEFAULT_ESSENTIAL_DAILY);
+  });
+});
+
+// ---- isEssentialDaily ----
+
+describe("isEssentialDaily", () => {
+  const list: EssentialDaily[] = [{ subject: "理科", partKeyword: "デイリーステップ" }];
+
+  it("科目一致かつパート名にキーワードを含めば該当", () => {
+    expect(isEssentialDaily("理科", "デイリーステップ", list)).toBe(true);
+  });
+
+  it("科目が違えば非該当（社会のデイリーステップは別物）", () => {
+    expect(isEssentialDaily("社会", "デイリーステップ", list)).toBe(false);
+  });
+
+  it("パート名にキーワードを含まなければ非該当", () => {
+    expect(isEssentialDaily("理科", "確認問題", list)).toBe(false);
   });
 });
