@@ -10,6 +10,8 @@ import {
   findTasksBySubject,
   formatMorningMessage,
   formatProgressMessage,
+  formatWeekMessage,
+  getWeekHomework,
 } from "./daily-homework.js";
 import * as spreadsheet from "./spreadsheet.js";
 
@@ -747,5 +749,178 @@ describe("getUpcomingTasks", () => {
     expect(result[0].partName).toBe("デイリーステップ");
 
     readMock.mockRestore();
+  });
+});
+
+// ---- getWeekHomework ----
+
+describe("getWeekHomework", () => {
+  const header = [
+    "予定日",
+    "科目",
+    "テキスト番号",
+    "パート名",
+    "見込み時間",
+    "優先度",
+    "ステータス",
+    "完了日時",
+    "備考",
+  ];
+
+  function dateFromToday(daysAhead: number): string {
+    const d = new Date();
+    d.setDate(d.getDate() + daysAhead);
+    return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+  }
+
+  it("今日から7日分を日付ごとにまとめる（タスクなしの日も含む）", async () => {
+    const sheetData = [
+      header,
+      [dateFromToday(0), "算数", "510-05", "確認問題", "15", "must", "未着手", "", ""],
+      [dateFromToday(2), "理科", "510-06", "デイリーステップ", "10", "normal", "未着手", "", ""],
+      // 7日後は範囲外（今日含む0〜6日のみ）
+      [dateFromToday(7), "国語", "510-07", "漢字の学習", "10", "must", "未着手", "", ""],
+    ];
+
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
+
+    const result = await getWeekHomework("test-id");
+
+    expect(result).toHaveLength(7);
+    expect(result[0].date).toBe(dateFromToday(0));
+    expect(result[0].must).toHaveLength(1);
+    expect(result[0].must[0].partName).toBe("確認問題");
+    // タスクのない日も空配列で含まれる
+    expect(result[1].must).toHaveLength(0);
+    expect(result[1].normal).toHaveLength(0);
+    expect(result[2].normal).toHaveLength(1);
+    // 7日後は範囲外
+    expect(result.some((d) => d.must.some((t) => t.partName === "漢字の学習"))).toBe(false);
+
+    readMock.mockRestore();
+  });
+
+  it("優先度ごとにmust/normal/bonus/bigupへ振り分ける", async () => {
+    const sheetData = [
+      header,
+      [dateFromToday(0), "算数", "510-05", "マスト課題", "15", "must", "未着手", "", ""],
+      [dateFromToday(0), "理科", "510-06", "普通課題", "10", "normal", "未着手", "", ""],
+      [dateFromToday(0), "社会", "510-07", "努力課題", "10", "bonus", "未着手", "", ""],
+      [dateFromToday(0), "国語", "510-08", "繰越課題", "10", "bigup", "未着手", "", ""],
+    ];
+
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
+
+    const result = await getWeekHomework("test-id");
+
+    expect(result[0].must[0].partName).toBe("マスト課題");
+    expect(result[0].normal[0].partName).toBe("普通課題");
+    expect(result[0].bonus[0].partName).toBe("努力課題");
+    expect(result[0].bigup[0].partName).toBe("繰越課題");
+
+    readMock.mockRestore();
+  });
+
+  it("日数を指定できる", async () => {
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue([header]);
+
+    const result = await getWeekHomework("test-id", 3);
+
+    expect(result).toHaveLength(3);
+
+    readMock.mockRestore();
+  });
+});
+
+// ---- formatWeekMessage ----
+
+describe("formatWeekMessage", () => {
+  it("マストは全タスク列挙、normal/bonus/bigupは件数のみ表示", () => {
+    const weekly: DailyHomework[] = [
+      makeHomework({
+        date: "2026-06-26",
+        must: [
+          makeTask({ subject: "算数", partName: "確認問題", estimatedMinutes: 15 }),
+          makeTask({ subject: "理科", partName: "デイリーステップ", estimatedMinutes: 10 }),
+        ],
+        normal: [makeTask({ partName: "普通A", priority: "normal", estimatedMinutes: 20 })],
+        bonus: [makeTask({ partName: "努力B", priority: "bonus", estimatedMinutes: 5 })],
+      }),
+    ];
+
+    const messages = formatWeekMessage(weekly);
+    const text = messages.join("\n");
+
+    // 日付見出し（曜日付き）
+    expect(text).toContain("6/26(金)");
+    // マストは個別に列挙される
+    expect(text).toContain("算数 確認問題 (15分)");
+    expect(text).toContain("理科 デイリーステップ (10分)");
+    // normal+bonus は件数・合計分の集約表示
+    expect(text).toContain("BIG UP他: 2件 (25分)");
+    // 個別のパート名は出さない
+    expect(text).not.toContain("普通A");
+  });
+
+  it("タスクのない日はREST DAY表示", () => {
+    const weekly: DailyHomework[] = [makeHomework({ date: "2026-06-27" })];
+
+    const messages = formatWeekMessage(weekly);
+    const text = messages.join("\n");
+
+    expect(text).toContain("6/27(土)");
+    expect(text).toContain("REST DAY");
+  });
+
+  it("完了済みマストはDONE表示になる", () => {
+    const weekly: DailyHomework[] = [
+      makeHomework({
+        date: "2026-06-26",
+        must: [makeTask({ subject: "算数", partName: "確認問題", status: "完了" })],
+      }),
+    ];
+
+    const text = formatWeekMessage(weekly).join("\n");
+
+    expect(text).toContain("✅ 算数 確認問題 ── DONE");
+  });
+
+  it("週合計の見込み時間を表示する", () => {
+    const weekly: DailyHomework[] = [
+      makeHomework({
+        date: "2026-06-26",
+        must: [makeTask({ partName: "A", estimatedMinutes: 30 })],
+        normal: [makeTask({ partName: "B", priority: "normal", estimatedMinutes: 20 })],
+      }),
+    ];
+
+    const text = formatWeekMessage(weekly).join("\n");
+
+    expect(text).toContain("今週のマスト合計: 約30分");
+    expect(text).toContain("全部やったら: 約50分");
+  });
+
+  it("大量のタスクは2000文字制限内の複数メッセージに分割される", () => {
+    const weekly: DailyHomework[] = [];
+    for (let i = 0; i < 7; i++) {
+      const must: HomeworkTask[] = [];
+      for (let j = 0; j < 30; j++) {
+        must.push(
+          makeTask({
+            subject: "算数",
+            partName: `とても長いパート名のサンプルタスク番号${i}-${j}`,
+            estimatedMinutes: 15,
+          }),
+        );
+      }
+      weekly.push(makeHomework({ date: `2026-06-${String(20 + i).padStart(2, "0")}`, must }));
+    }
+
+    const messages = formatWeekMessage(weekly);
+
+    expect(messages.length).toBeGreaterThan(1);
+    for (const msg of messages) {
+      expect(msg.length).toBeLessThanOrEqual(2000);
+    }
   });
 });
