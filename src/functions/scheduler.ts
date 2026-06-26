@@ -375,16 +375,39 @@ export function parseTimetableSetting(json: string | undefined): SapixClassTimet
 }
 
 /**
+ * 年間スケジュールの自由記述な日程タイプ名を、設定シートの正規タイプへ解決する。
+ *
+ * SAPIX のテスト名・講習名は回ごとに変わる（例: 「7月度組分けテスト」「夏期講習マンスリー
+ * 確認テスト」）。これらを設定シートの日程タイプ表に都度追加するのは現実的でないため、
+ * キーワードで正規タイプへ寄せる。判定順:
+ *   1. 設定表に登録済みの正規名と完全一致 → そのまま
+ *   2. 「テスト」「サピックスオープン」を含む → 試験日（※「夏期講習〜テスト」もテスト優先）
+ *   3. 「講習」を含む → 講習（春期・夏期・冬期をまとめる）
+ *   4. それ以外（未知の名前）→ 平日（デフォルト）
+ */
+export function normalizeDayType(rawType: string, knownTypes: Set<string>): string {
+  if (!rawType) return "平日";
+  if (knownTypes.has(rawType)) return rawType;
+  if (rawType.includes("テスト") || rawType.includes("サピックスオープン")) return "試験日";
+  if (rawType.includes("講習")) return "講習";
+  return "平日";
+}
+
+/**
  * 時間割を基準にカレンダーを解釈し、日付→日程タイプのマップと授業日集合を返す。
  *
  * 年間スケジュールは全クラス共通の授業日に「塾あり」を付けるため、このクラスの授業曜日
  * （時間割にある曜日）でない「塾あり」日が混ざる。これらは実際には授業がない学習日なので
  * 「平日」として扱い、通常タスク（宿題）を置けるようにする。授業曜日の「塾あり」のみを
  * 真の授業日（マスト専用日）とみなす。重複行は Map / Set により自動的に集約される。
+ *
+ * 日程タイプ名は normalizeDayType で正規タイプへ解決する。さらに試験日の前日1日を
+ * 「試験前」に昇格させる（前日が塾あり等で勉強枠が確保済みの日は上書きしない）。
  */
 export function buildCalendarView(
   calendar: CalendarDay[],
   timetable: SapixClassTimetable | null,
+  knownTypes: Set<string> = new Set(),
 ): { calendarMap: Map<string, string>; lessonDates: Set<string> } {
   const lessonWeekdays = new Set(timetable?.schedule.map((s) => s.dayOfWeek) ?? []);
   const calendarMap = new Map<string, string>();
@@ -397,9 +420,23 @@ export function buildCalendarView(
     ) {
       type = "平日";
     }
-    calendarMap.set(day.date, type);
+    calendarMap.set(day.date, normalizeDayType(type, knownTypes));
   }
   const lessonDates = new Set([...calendarMap].filter(([, t]) => t === "塾あり").map(([d]) => d));
+
+  // 試験日の前日1日を「試験前」に昇格。ただし塾あり・講習・試験日・試験前など
+  // 既に勉強枠が確保されている日は上書きしない（カレンダー未登録/平日/休日のみ対象）。
+  const examDates = [...calendarMap].filter(([, t]) => t === "試験日").map(([d]) => d);
+  for (const examDate of examDates) {
+    const prev = new Date(`${examDate}T00:00:00`);
+    prev.setDate(prev.getDate() - 1);
+    const prevDate = formatLocalDate(prev);
+    const prevType = calendarMap.get(prevDate);
+    if (prevType === undefined || prevType === "平日" || prevType === "休日") {
+      calendarMap.set(prevDate, "試験前");
+    }
+  }
+
   return { calendarMap, lessonDates };
 }
 
@@ -855,16 +892,12 @@ export function buildAvailableDays(
   calendarMap: Map<string, string>,
   dayTypeLimits: Map<string, number>,
 ): DaySlot[] {
+  // 正規化済みでも設定表に未登録のタイプ（例: 「講習」行が未追加）が残りうるため、
+  // その場合は 0 分にせず平日上限へフォールバックして、意図せぬ REST DAY 化を防ぐ。
+  const fallback = dayTypeLimits.get("平日") ?? 120;
   return dateRange.map((date) => {
     const dayType = calendarMap.get(date);
-    let remainingMinutes: number;
-    if (!dayType) {
-      remainingMinutes = dayTypeLimits.get("平日") ?? 120;
-    } else if (dayTypeLimits.has(dayType)) {
-      remainingMinutes = dayTypeLimits.get(dayType)!;
-    } else {
-      remainingMinutes = 0;
-    }
+    const remainingMinutes = dayType ? (dayTypeLimits.get(dayType) ?? fallback) : fallback;
     return { date, remainingMinutes };
   });
 }
@@ -896,7 +929,11 @@ export async function generateSchedule(
   // 時間割を先に読む（カレンダー補正・巡回順の自動導出に使う）
   const timetable = parseTimetableSetting(await readSetting("SAPIX_TIMETABLE_JSON", spreadsheetId));
   // 時間割基準でカレンダーを補正（授業曜日でない「塾あり」は平日扱い）し、授業日集合を得る
-  const { calendarMap, lessonDates } = buildCalendarView(calendar, timetable);
+  const { calendarMap, lessonDates } = buildCalendarView(
+    calendar,
+    timetable,
+    new Set(dayTypeLimits.keys()),
+  );
 
   const dateRange = generateDateRange(startDate, endDate);
   const availableDays = buildAvailableDays(dateRange, calendarMap, dayTypeLimits);
@@ -1073,7 +1110,11 @@ export async function scheduleNewlyReleasedTextbooks(spreadsheetId: string): Pro
   ]);
 
   const timetable = parseTimetableSetting(await readSetting("SAPIX_TIMETABLE_JSON", spreadsheetId));
-  const { calendarMap, lessonDates } = buildCalendarView(calendar, timetable);
+  const { calendarMap, lessonDates } = buildCalendarView(
+    calendar,
+    timetable,
+    new Set(dayTypeLimits.keys()),
+  );
 
   // 今日から30日後まで（十分なウィンドウ）
   const today = new Date();

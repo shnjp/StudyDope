@@ -7,10 +7,12 @@ import {
   assignPartsToCycles,
   assignPartsToDays,
   buildAvailableDays,
+  buildCalendarView,
   deriveWeekdaySubjectOrder,
   formatLocalDate,
   generateDateRange,
   isEssentialDaily,
+  normalizeDayType,
   parseEssentialDaily,
   parseWeekdaySubjectOrder,
   readDayTypeLimits,
@@ -94,10 +96,91 @@ describe("buildAvailableDays", () => {
     expect(result).toEqual([{ date: "2026-03-22", remainingMinutes: 60 }]);
   });
 
-  it("設定にない日程タイプ（テスト名等）は0分", () => {
-    const calendarMap = new Map([["2026-03-25", "3月度復習テスト"]]);
+  it("設定にない日程タイプは0分にせず平日上限へフォールバックする", () => {
+    // 正規化は buildCalendarView 側で行うため、ここに未登録タイプが残った場合の保険挙動。
+    const calendarMap = new Map([["2026-03-25", "講習"]]);
     const result = buildAvailableDays(["2026-03-25"], calendarMap, dayTypeLimits);
-    expect(result).toEqual([{ date: "2026-03-25", remainingMinutes: 0 }]);
+    expect(result).toEqual([{ date: "2026-03-25", remainingMinutes: 120 }]);
+  });
+});
+
+// ---- normalizeDayType ----
+
+describe("normalizeDayType", () => {
+  const known = new Set(["平日", "塾あり", "休日", "試験前", "試験日", "講習"]);
+
+  it("登録済みの正規名はそのまま返す", () => {
+    expect(normalizeDayType("塾あり", known)).toBe("塾あり");
+    expect(normalizeDayType("試験日", known)).toBe("試験日");
+  });
+
+  it("テスト名は試験日に寄せる", () => {
+    expect(normalizeDayType("7月度組分けテスト", known)).toBe("試験日");
+    expect(normalizeDayType("6月度マンスリー確認テスト", known)).toBe("試験日");
+    expect(normalizeDayType("3月度復習テスト", known)).toBe("試験日");
+    expect(normalizeDayType("新学年組分けテスト", known)).toBe("試験日");
+  });
+
+  it("サピックスオープンは試験日に寄せる", () => {
+    expect(normalizeDayType("第1回志望校診断サピックスオープン", known)).toBe("試験日");
+  });
+
+  it("「夏期講習マンスリー確認テスト」はテスト優先で試験日", () => {
+    expect(normalizeDayType("夏期講習マンスリー確認テスト", known)).toBe("試験日");
+  });
+
+  it("各種講習は講習にまとめる", () => {
+    expect(normalizeDayType("春期講習", known)).toBe("講習");
+    expect(normalizeDayType("夏期講習", known)).toBe("講習");
+    expect(normalizeDayType("冬期講習", known)).toBe("講習");
+  });
+
+  it("未知の名前・空欄は平日にフォールバック", () => {
+    expect(normalizeDayType("謎の予定", known)).toBe("平日");
+    expect(normalizeDayType("", known)).toBe("平日");
+  });
+});
+
+// ---- buildCalendarView ----
+
+describe("buildCalendarView", () => {
+  const known = new Set(["平日", "塾あり", "休日", "試験前", "試験日", "講習"]);
+
+  it("テスト日を試験日に正規化し、前日を試験前に昇格する", () => {
+    // 2026-06-28(日)が組分けテスト。前日 06-27(土)はカレンダー未登録。
+    const calendar = [
+      { date: "2026-06-28", dayOfWeek: "日", dayType: "7月度組分けテスト", note: "" },
+    ];
+    const { calendarMap } = buildCalendarView(calendar, null, known);
+    expect(calendarMap.get("2026-06-28")).toBe("試験日");
+    expect(calendarMap.get("2026-06-27")).toBe("試験前");
+  });
+
+  it("試験前の前日が塾あり（実授業日）なら上書きしない", () => {
+    const calendar = [
+      { date: "2026-06-26", dayOfWeek: "金", dayType: "塾あり", note: "" },
+      { date: "2026-06-27", dayOfWeek: "土", dayType: "塾あり", note: "" },
+      { date: "2026-06-28", dayOfWeek: "日", dayType: "7月度組分けテスト", note: "" },
+    ];
+    // 時間割: 金・土が授業曜日 → 塾ありが実授業日として残る
+    const timetable: SapixClassTimetable = {
+      className: "5B",
+      schedule: [
+        { dayOfWeek: "金", subjects: ["算数"] },
+        { dayOfWeek: "土", subjects: ["国語"] },
+      ],
+    };
+    const { calendarMap, lessonDates } = buildCalendarView(calendar, timetable, known);
+    expect(calendarMap.get("2026-06-28")).toBe("試験日");
+    // 前日 06-27 は塾あり → 試験前で上書きしない
+    expect(calendarMap.get("2026-06-27")).toBe("塾あり");
+    expect(lessonDates.has("2026-06-27")).toBe(true);
+  });
+
+  it("講習名を講習に正規化する", () => {
+    const calendar = [{ date: "2026-12-26", dayOfWeek: "土", dayType: "冬期講習", note: "" }];
+    const { calendarMap } = buildCalendarView(calendar, null, known);
+    expect(calendarMap.get("2026-12-26")).toBe("講習");
   });
 });
 
