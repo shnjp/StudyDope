@@ -11,6 +11,7 @@ import {
   deriveWeekdaySubjectOrder,
   formatLocalDate,
   generateDateRange,
+  generateSchedule,
   isEssentialDaily,
   normalizeDayType,
   parseEssentialDaily,
@@ -18,12 +19,17 @@ import {
   readDayTypeLimits,
 } from "./scheduler.js";
 import type { SapixClassTimetable } from "../ai/interface.js";
-import { readSheet } from "./spreadsheet.js";
+import { ensureRowCount, readSheet, writeSheet } from "./spreadsheet.js";
 
 vi.mock("./spreadsheet.js", () => ({
   readSheet: vi.fn(),
   writeSheet: vi.fn(),
   appendSheet: vi.fn(),
+  ensureRowCount: vi.fn(),
+}));
+
+vi.mock("./settings.js", () => ({
+  readSetting: vi.fn(async () => undefined),
 }));
 
 // ---- ヘルパー ----
@@ -569,5 +575,79 @@ describe("isEssentialDaily", () => {
 
   it("パート名にキーワードを含まなければ非該当", () => {
     expect(isEssentialDaily("理科", "確認問題", list)).toBe(false);
+  });
+});
+
+// ---- generateSchedule 書き込みパス ----
+
+describe("generateSchedule 書き込みパス", () => {
+  const HOMEWORK = "子供の宿題";
+
+  // generateSchedule が読む各レンジを range 文字列で振り分けるモックを作る。
+  // 時間割は未設定（readSetting → undefined）なので assignPartsToDays 経路になり、
+  // テキストパーツが空なら割り当ては DAILY_TASKS（基礎力トレーニング・言葉ナビ）のみ。
+  function mockReads(existingHomework: string[][]): void {
+    vi.mocked(readSheet).mockImplementation(async (_id, range) => {
+      if (range.startsWith("設定")) return [["平日", "通常の平日", "120"]];
+      if (range.startsWith("年間スケジュール")) return [["日付", "曜日", "日程タイプ", "備考"]];
+      if (range.startsWith("もらったテキスト")) {
+        return [
+          ["テキスト番号", "科目", "パート名", "見込み時間", "優先度", "ステータス", "解禁日"],
+        ];
+      }
+      if (range.startsWith(HOMEWORK)) return existingHomework;
+      return [];
+    });
+  }
+
+  it("追記前にグリッド行数を確保し、既存データ末尾の次の行へ書き込む", async () => {
+    // ヘッダー行のみ（既存データなし）→ existingHomework.length=1, 追記開始は2行目
+    mockReads([
+      ["予定日", "科目", "テキスト番号", "パート名", "見込み時間", "優先度", "ステータス"],
+    ]);
+    vi.mocked(ensureRowCount).mockClear();
+    vi.mocked(writeSheet).mockClear();
+
+    // 2026-06-26〜06-27 の2日間。各日 DAILY_TASKS 2件 → 計4行
+    await generateSchedule("sheet-1", "2026-06-26", "2026-06-28");
+
+    // 追記は A2:I5（4行）
+    const appendCall = vi
+      .mocked(writeSheet)
+      .mock.calls.find(([, range]) => range.includes("!A2:I5"));
+    expect(appendCall).toBeDefined();
+    expect(appendCall?.[2]).toHaveLength(4);
+
+    // グリッド確保は endRow(5)+100 = 105 行以上で、writeSheet より前に呼ばれる
+    expect(vi.mocked(ensureRowCount)).toHaveBeenCalledWith("sheet-1", HOMEWORK, expect.any(Number));
+    const minRows = vi.mocked(ensureRowCount).mock.calls[0][2];
+    expect(minRows).toBeGreaterThanOrEqual(105);
+    expect(vi.mocked(ensureRowCount).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(writeSheet).mock.invocationCallOrder[0],
+    );
+  });
+
+  it("クリアより先に追記する（失敗時のデータ消失を防ぐ順序）", async () => {
+    // 06-26 の未着手行(row2)が置き換え対象。追記が先、クリアが後になることを確認。
+    mockReads([
+      ["予定日", "科目", "テキスト番号", "パート名", "見込み時間", "優先度", "ステータス"],
+      ["2026-06-26", "算数", "510-01", "確認問題", "20", "normal", "未着手"],
+    ]);
+    vi.mocked(ensureRowCount).mockClear();
+    vi.mocked(writeSheet).mockClear();
+
+    await generateSchedule("sheet-1", "2026-06-26", "2026-06-28");
+
+    const calls = vi.mocked(writeSheet).mock.calls;
+    // 1回目は追記（既存末尾 row2 の次=A3〜）、その後にクリア（A2:I2）
+    expect(calls[0][1]).toContain("!A3:I");
+    const clearCall = calls.find(([, range]) => range.includes("!A2:I2"));
+    expect(clearCall).toBeDefined();
+    // クリア対象は空文字9列
+    expect(clearCall?.[2][0]).toEqual(["", "", "", "", "", "", "", "", ""]);
+    // 追記がクリアより先
+    const appendOrder = vi.mocked(writeSheet).mock.invocationCallOrder[0];
+    const clearOrder = vi.mocked(writeSheet).mock.invocationCallOrder[calls.indexOf(clearCall!)];
+    expect(appendOrder).toBeLessThan(clearOrder);
   });
 });

@@ -1,4 +1,4 @@
-import { appendSheet, readSheet, writeSheet } from "./spreadsheet.js";
+import { appendSheet, ensureRowCount, readSheet, writeSheet } from "./spreadsheet.js";
 import type { SapixClassTimetable } from "../ai/interface.js";
 import { readSetting } from "./settings.js";
 import { DAILY_TASKS } from "./textbook-template.js";
@@ -1014,7 +1014,35 @@ export async function generateSchedule(
     .sort((a, b) => a.date.localeCompare(b.date));
 
   if (!dryRun) {
-    // 未着手行を一括クリア（連続行をまとめてバッチ化）
+    // 「追記 → クリア」の順で書き込む。
+    // - appendSheet はクリアで生じた空行にオフセット追記する場合があるため、既存データ末尾の
+    //   次の行に writeSheet で明示的に書き込む（位置を自前で制御する）。
+    // - writeSheet（values.update）はグリッドを自動拡張しないため、書き込み前に
+    //   ensureRowCount で行数を確保する（行数上限超過による失敗を防ぐ）。
+    // - クリアより先に追記することで、万一どこかで失敗してもクリア済みデータが消えたまま
+    //   になる事故を防ぐ（最悪でも重複行が残るだけで、再実行で解消できる）。
+    //   追記は既存データより後の行に置くため、後続のクリア対象行インデックスは変わらない。
+    const rows = sorted.map((a) => [
+      `'${a.date}`,
+      a.subject,
+      a.textbookId,
+      a.partName,
+      String(a.estimatedMinutes),
+      a.priority,
+      "未着手",
+      "",
+      "",
+    ]);
+
+    if (rows.length > 0) {
+      const startRow = existingHomework.length + 1;
+      const endRow = startRow + rows.length - 1;
+      // 余裕を持って拡張し、毎回の拡張呼び出しを減らす
+      await ensureRowCount(spreadsheetId, HOMEWORK_SHEET, endRow + 100);
+      await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!A${startRow}:I${endRow}`, rows);
+    }
+
+    // 置き換え対象の旧・未着手行を一括クリア（連続行をまとめてバッチ化）
     if (rowsToClear.length > 0) {
       // 連続する行をグループ化して一括writeSheet
       rowsToClear.sort((a, b) => a - b);
@@ -1046,30 +1074,6 @@ export async function generateSchedule(
         ]);
         await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!A${start}:I${end}`, emptyRows);
       }
-    }
-
-    // 新しい行を追記
-    const rows = sorted.map((a) => [
-      `'${a.date}`,
-      a.subject,
-      a.textbookId,
-      a.partName,
-      String(a.estimatedMinutes),
-      a.priority,
-      "未着手",
-      "",
-      "",
-    ]);
-
-    if (rows.length > 0) {
-      // appendSheet はクリアで生じた空行にオフセット追記する場合があるため、
-      // 既存データ末尾の次の行に writeSheet で明示的に書き込む
-      const startRow = existingHomework.length + 1;
-      await writeSheet(
-        spreadsheetId,
-        `${HOMEWORK_SHEET}!A${startRow}:I${startRow + rows.length - 1}`,
-        rows,
-      );
     }
   }
 
