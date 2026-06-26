@@ -69,6 +69,51 @@ export async function getTodayHomework(spreadsheetId: string): Promise<DailyHome
   return getHomeworkForDate(spreadsheetId, today);
 }
 
+/**
+ * 今日から N 日分の宿題を日付ごとにまとめて取得する。
+ * シートは1回だけ読み込み、タスクが無い日も空の DailyHomework として含める。
+ */
+export async function getWeekHomework(spreadsheetId: string, days = 7): Promise<DailyHomework[]> {
+  const today = new Date();
+
+  // 対象日付（今日含む N 日分）を順序付きで用意
+  const targetDates: string[] = [];
+  for (let i = 0; i < days; i++) {
+    const d = new Date(today);
+    d.setDate(d.getDate() + i);
+    targetDates.push(formatLocalDate(d));
+  }
+
+  const byDate = new Map<string, DailyHomework>();
+  for (const date of targetDates) {
+    byDate.set(date, { date, must: [], normal: [], bonus: [], bigup: [] });
+  }
+
+  const rows = await readSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`);
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const day = byDate.get(r[0]);
+    if (!day) continue;
+    const task: HomeworkTask = {
+      rowIndex: i + 1,
+      date: r[0],
+      subject: r[1] ?? "",
+      textbookId: r[2] ?? "",
+      partName: r[3] ?? "",
+      estimatedMinutes: Number.parseInt(r[4], 10) || 0,
+      priority: (r[5] as HomeworkTask["priority"]) ?? "normal",
+      status: r[6] ?? "未着手",
+      note: r[8] ?? "",
+    };
+    if (task.priority === "must") day.must.push(task);
+    else if (task.priority === "normal") day.normal.push(task);
+    else if (task.priority === "bigup") day.bigup.push(task);
+    else day.bonus.push(task);
+  }
+
+  return targetDates.map((date) => byDate.get(date)!);
+}
+
 const TEXTBOOK_SHEET = "もらったテキスト";
 
 /** タスクを完了にする（子供の宿題 + もらったテキストの両方を更新） */
@@ -571,4 +616,79 @@ export function formatProgressMessage(homework: DailyHomework): string {
   }
 
   return lines.join("\n");
+}
+
+const WEEKDAY_JA = ["日", "月", "火", "水", "木", "金", "土"];
+
+/** "2026-06-26" → "6/26(金)" 形式に整形する */
+function formatDateHeader(date: string): string {
+  const d = new Date(`${date}T00:00:00`);
+  return `${d.getMonth() + 1}/${d.getDate()}(${WEEKDAY_JA[d.getDay()]})`;
+}
+
+/**
+ * 1週間分の宿題メッセージを生成する。
+ * マストは全タスクを列挙し、それ以外（normal/bonus/bigup）は件数・合計分のみ表示。
+ * Discordの2000文字制限に収まるよう、日単位で区切った複数メッセージ（string[]）を返す。
+ */
+export function formatWeekMessage(weekly: DailyHomework[]): string[] {
+  const CHAR_LIMIT = 1900;
+  const messages: string[] = [];
+  let current = "📅 THIS WEEK'S MISSION\n━━━━━━━━━━━━━━";
+
+  const pushBlock = (block: string) => {
+    if (current.length + 1 + block.length > CHAR_LIMIT) {
+      messages.push(current);
+      current = block;
+    } else {
+      current += `\n${block}`;
+    }
+  };
+
+  let weekMustMin = 0;
+  let weekTotalMin = 0;
+
+  for (const day of weekly) {
+    const lines: string[] = ["", `📌 ${formatDateHeader(day.date)}`];
+
+    const dayMustMin = day.must.reduce((s, t) => s + t.estimatedMinutes, 0);
+    const otherTasks = [...day.normal, ...day.bonus, ...day.bigup];
+    const dayOtherMin = otherTasks.reduce((s, t) => s + t.estimatedMinutes, 0);
+    weekMustMin += dayMustMin;
+    weekTotalMin += dayMustMin + dayOtherMin;
+
+    if (day.must.length === 0 && otherTasks.length === 0) {
+      lines.push("  REST DAY 🛌");
+      pushBlock(lines.join("\n"));
+      continue;
+    }
+
+    if (day.must.length > 0) {
+      lines.push("🔴 マスト");
+      for (const t of day.must) {
+        lines.push(
+          t.status === "完了"
+            ? `  ✅ ${t.subject} ${t.partName} ── DONE`
+            : `  ・${t.subject} ${t.partName} (${t.estimatedMinutes}分)`,
+        );
+      }
+    }
+
+    if (otherTasks.length > 0) {
+      const done = otherTasks.filter((t) => t.status === "完了").length;
+      const doneSuffix = done > 0 ? ` / ${done}件完了` : "";
+      lines.push(`🟡 BIG UP他: ${otherTasks.length}件 (${dayOtherMin}分)${doneSuffix}`);
+    }
+
+    pushBlock(lines.join("\n"));
+  }
+
+  const summary =
+    weekMustMin === weekTotalMin
+      ? `\n━━━━━━━━━━━━━━\n今週のマスト合計: 約${weekMustMin}分`
+      : `\n━━━━━━━━━━━━━━\n今週のマスト合計: 約${weekMustMin}分 / 全部やったら: 約${weekTotalMin}分`;
+  pushBlock(summary);
+
+  messages.push(current);
+  return messages;
 }

@@ -70,3 +70,39 @@ export async function appendSheet(
     }),
   );
 }
+
+/**
+ * シートのグリッド行数が minRows 未満なら拡張する。
+ *
+ * writeSheet（values.update）は固定範囲に書き込むだけでグリッドを自動拡張しないため、
+ * 行数上限いっぱいのシートに末尾追記しようとすると "exceeds grid limits" で失敗する。
+ * 末尾へ書き込む前にこの関数で必要行数を確保する。
+ */
+export async function ensureRowCount(
+  spreadsheetId: string,
+  sheetTitle: string,
+  minRows: number,
+): Promise<void> {
+  const sheets = createSheetsClient();
+  const meta = await withRetry(() => sheets.spreadsheets.get({ spreadsheetId }));
+  const sheet = meta.data.sheets?.find((s) => s.properties?.title === sheetTitle);
+  if (!sheet?.properties) throw new Error(`シートが見つかりません: ${sheetTitle}`);
+  const current = sheet.properties.gridProperties?.rowCount ?? 0;
+  if (current >= minRows) return;
+  const sheetId = sheet.properties.sheetId;
+  await withRetry(() =>
+    sheets.spreadsheets.batchUpdate({
+      spreadsheetId,
+      requestBody: {
+        requests: [
+          {
+            updateSheetProperties: {
+              properties: { sheetId, gridProperties: { rowCount: minRows } },
+              fields: "gridProperties.rowCount",
+            },
+          },
+        ],
+      },
+    }),
+  );
+}

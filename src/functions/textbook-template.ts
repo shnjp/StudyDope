@@ -21,27 +21,29 @@ export type TextbookPartTemplate = {
 export const TEXTBOOK_TEMPLATES: Record<string, TextbookPartTemplate[]> = {
   // 算数（510系）— 複数冊子をパーツとして管理
   // タスクは日別に分割されるものが多い
+  // 算数は基礎力トレーニング（DAILY_TASKS）のみマスト。テキストのパーツは全て宿題(normal)、
+  // ☆3・入試問題/思考力など「余裕があれば」系のみボーナス(bonus)。
   "510": [
     // --- 授業翌日にやる ---
-    { partName: "デイリーサポート アプローチ解き直し", estimatedMinutes: 15, priority: "must" },
+    { partName: "デイリーサポート アプローチ解き直し", estimatedMinutes: 15, priority: "normal" },
     // --- 確認編A〜D: 1日1つずつ ---
-    { partName: "デイリーサポート確認編A", estimatedMinutes: 15, priority: "must" },
-    { partName: "デイリーサポート確認編B", estimatedMinutes: 15, priority: "must" },
-    { partName: "デイリーサポート確認編C", estimatedMinutes: 15, priority: "must" },
-    { partName: "デイリーサポート確認編D", estimatedMinutes: 15, priority: "must" },
-    // --- デイリーサピックス本冊子: 約15p, 2p/日×5日。☆1☆2がmust, ☆3はbonus ---
-    { partName: "デイリーサピックス p.2-3（☆1☆2）", estimatedMinutes: 15, priority: "must" },
-    { partName: "デイリーサピックス p.4-5（☆1☆2）", estimatedMinutes: 15, priority: "must" },
-    { partName: "デイリーサピックス p.6-7（☆1☆2）", estimatedMinutes: 15, priority: "must" },
-    { partName: "デイリーサピックス p.8-9（☆1☆2）", estimatedMinutes: 15, priority: "must" },
-    { partName: "デイリーサピックス p.10-11（☆1☆2）", estimatedMinutes: 15, priority: "must" },
+    { partName: "デイリーサポート確認編A", estimatedMinutes: 15, priority: "normal" },
+    { partName: "デイリーサポート確認編B", estimatedMinutes: 15, priority: "normal" },
+    { partName: "デイリーサポート確認編C", estimatedMinutes: 15, priority: "normal" },
+    { partName: "デイリーサポート確認編D", estimatedMinutes: 15, priority: "normal" },
+    // --- デイリーサピックス本冊子: 約15p, 2p/日×5日。☆1☆2が宿題, ☆3はボーナス ---
+    { partName: "デイリーサピックス p.2-3（☆1☆2）", estimatedMinutes: 15, priority: "normal" },
+    { partName: "デイリーサピックス p.4-5（☆1☆2）", estimatedMinutes: 15, priority: "normal" },
+    { partName: "デイリーサピックス p.6-7（☆1☆2）", estimatedMinutes: 15, priority: "normal" },
+    { partName: "デイリーサピックス p.8-9（☆1☆2）", estimatedMinutes: 15, priority: "normal" },
+    { partName: "デイリーサピックス p.10-11（☆1☆2）", estimatedMinutes: 15, priority: "normal" },
     { partName: "デイリーサピックス☆3問題", estimatedMinutes: 30, priority: "bonus" },
     // --- 計算力コンテスト ---
-    { partName: "計算力コンテスト [1][2][3]", estimatedMinutes: 15, priority: "must" },
+    { partName: "計算力コンテスト [1][2][3]", estimatedMinutes: 15, priority: "normal" },
     { partName: "計算力コンテスト [4]", estimatedMinutes: 5, priority: "normal" },
     // 基礎力トレーニングはテキスト無関係の毎日タスク（DAILY_TASKSで定義）
     // --- デイリーチェック: 次の授業前に ---
-    { partName: "デイリーチェック", estimatedMinutes: 15, priority: "must" },
+    { partName: "デイリーチェック", estimatedMinutes: 15, priority: "normal" },
     // --- 余裕がある時 ---
     { partName: "デイリーサポート復習と演習編①", estimatedMinutes: 15, priority: "normal" },
     { partName: "デイリーサポート復習と演習編②", estimatedMinutes: 15, priority: "normal" },
@@ -59,20 +61,20 @@ export const TEXTBOOK_TEMPLATES: Record<string, TextbookPartTemplate[]> = {
   // 国語B（52B系）— Aと同じ授業で配布される
   // 52BはAの知識編。パーツは52Aに含まれている想定
 
-  // 理科（530系）
+  // 理科（530系）— デイリー系のみマスト、確認問題等は宿題、発展問題はボーナス
   "530": [
-    { partName: "確認問題", estimatedMinutes: 20, priority: "must" },
-    { partName: "発展問題", estimatedMinutes: 20, priority: "normal" },
-    { partName: "ポイントチェック", estimatedMinutes: 15, priority: "must" },
+    { partName: "確認問題", estimatedMinutes: 20, priority: "normal" },
+    { partName: "発展問題", estimatedMinutes: 20, priority: "bonus" },
+    { partName: "ポイントチェック", estimatedMinutes: 15, priority: "normal" },
     { partName: "デイリーステップ", estimatedMinutes: 20, priority: "must" },
     { partName: "デイリーチェック", estimatedMinutes: 15, priority: "must" },
   ],
 
-  // 社会（540系）
+  // 社会（540系）— デイリー系のみマスト、基礎編は宿題、発展編・実戦編はボーナス
   "540": [
     { partName: "デイリーステップ", estimatedMinutes: 20, priority: "must" },
-    { partName: "授業の確認問題・基礎編", estimatedMinutes: 15, priority: "must" },
-    { partName: "授業の確認問題・発展編", estimatedMinutes: 15, priority: "normal" },
+    { partName: "授業の確認問題・基礎編", estimatedMinutes: 15, priority: "normal" },
+    { partName: "授業の確認問題・発展編", estimatedMinutes: 15, priority: "bonus" },
     { partName: "授業の確認問題・実戦編", estimatedMinutes: 15, priority: "bonus" },
     { partName: "デイリーチェック", estimatedMinutes: 15, priority: "must" },
   ],

@@ -1,4 +1,4 @@
-import { appendSheet, readSheet, writeSheet } from "./spreadsheet.js";
+import { appendSheet, ensureRowCount, readSheet, writeSheet } from "./spreadsheet.js";
 import type { SapixClassTimetable } from "../ai/interface.js";
 import { readSetting } from "./settings.js";
 import { DAILY_TASKS } from "./textbook-template.js";
@@ -59,6 +59,241 @@ function isDailyTask(partName: string): boolean {
   return DAILY_TASK_KEYWORDS.some((kw) => partName.includes(kw));
 }
 
+/**
+ * 必須日課（マスト内で最優先配分するタスク）の1件。
+ * 科目 + パート名キーワードで該当パートを特定する。
+ *
+ * 完了判定・報酬は優先度（must/normal/bonus）でこれまで通り扱い、ここは
+ * 「マスト内で先に時間枠を確保する配分順」だけに使う。
+ */
+export type EssentialDaily = { subject: string; partKeyword: string };
+
+/** 設定シートの ESSENTIAL_DAILY が未設定のときに使うデフォルト */
+export const DEFAULT_ESSENTIAL_DAILY: EssentialDaily[] = [
+  { subject: "算数", partKeyword: "基礎力トレーニング" },
+  { subject: "国語", partKeyword: "言葉ナビ" },
+  { subject: "理科", partKeyword: "デイリーステップ" },
+];
+
+/**
+ * 設定シートの ESSENTIAL_DAILY 値をパースする。
+ * 形式: "算数/基礎力トレーニング, 国語/言葉ナビ, 理科/デイリーステップ"
+ * （区切りは "," または "、"、科目とパート名キーワードは "/" で区切る）
+ * 未設定・空・全件不正なら DEFAULT_ESSENTIAL_DAILY を返す。
+ */
+export function parseEssentialDaily(value: string | undefined): EssentialDaily[] {
+  if (!value?.trim()) return DEFAULT_ESSENTIAL_DAILY;
+  const items = value
+    .split(/[,、]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const [subject, partKeyword] = s.split("/").map((x) => x.trim());
+      return subject && partKeyword ? { subject, partKeyword } : null;
+    })
+    .filter((x): x is EssentialDaily => x != null);
+  return items.length > 0 ? items : DEFAULT_ESSENTIAL_DAILY;
+}
+
+/** パートが必須日課に該当するか */
+export function isEssentialDaily(
+  subject: string,
+  partName: string,
+  list: EssentialDaily[],
+): boolean {
+  return list.some((e) => e.subject === subject && partName.includes(e.partKeyword));
+}
+
+// ---- 曜日ごとの科目巡回順（ラウンドロビン配分） ----
+
+/** 曜日 → 科目の巡回順（先頭＝その日のメイン科目） */
+export type WeekdaySubjectOrder = Map<string, string[]>;
+
+/** 日曜始まりの曜日表（Date.getDay() のインデックスに対応） */
+const WEEKDAY_SEQUENCE = ["日", "月", "火", "水", "木", "金", "土"] as const;
+
+/**
+ * 設定シートの WEEKDAY_SUBJECT_ORDER 値をパースする。
+ * 形式: "火:算数,国語,理科,社会; 木:国語,理科,社会,算数; 土:理科,社会,算数,国語; 日:算数,国語,理科,社会"
+ * （エントリ区切り ";" / 改行、曜日と科目リストの区切り ":"、科目同士 "," / "、" / "，"）
+ * 未設定・空なら空 Map を返す（呼び出し側で時間割からの自動導出にフォールバックする）。
+ */
+export function parseWeekdaySubjectOrder(value: string | undefined): WeekdaySubjectOrder {
+  const map: WeekdaySubjectOrder = new Map();
+  if (!value?.trim()) return map;
+  for (const entry of value.split(/[;；\n]/)) {
+    const [dowPart, subjectsPart] = entry.split(/[:：]/);
+    const dow = dowPart?.trim();
+    if (!dow || !subjectsPart) continue;
+    const subjects = subjectsPart
+      .split(/[,，、]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (subjects.length > 0) map.set(dow, subjects);
+  }
+  return map;
+}
+
+/**
+ * 時間割から曜日ごとの科目巡回順を自動導出する（WEEKDAY_SUBJECT_ORDER 未設定時のフォールバック）。
+ *
+ * 各曜日のメイン科目 = その曜日以前（自身を含む）で最も近い授業日の科目。
+ * メイン科目を先頭に、残りの科目を続ける。
+ * クラス変更で時間割を入れ替えれば巡回順も自動追従する。
+ */
+export function deriveWeekdaySubjectOrder(timetable: SapixClassTimetable): WeekdaySubjectOrder {
+  const lessonDayToSubjects = new Map<string, string[]>();
+  for (const e of timetable.schedule) {
+    lessonDayToSubjects.set(e.dayOfWeek, [...new Set(e.subjects.map(normalizeSubject))]);
+  }
+  if (lessonDayToSubjects.size === 0) return new Map();
+
+  const allSubjects = [...new Set([...lessonDayToSubjects.values()].flat())];
+  const result: WeekdaySubjectOrder = new Map();
+
+  for (let i = 0; i < WEEKDAY_SEQUENCE.length; i++) {
+    // この曜日以前（自身を含む）で最も近い授業日の科目を探す
+    let main: string[] = [];
+    for (let back = 0; back < WEEKDAY_SEQUENCE.length; back++) {
+      const idx = (i - back + WEEKDAY_SEQUENCE.length) % WEEKDAY_SEQUENCE.length;
+      const subs = lessonDayToSubjects.get(WEEKDAY_SEQUENCE[idx]);
+      if (subs && subs.length > 0) {
+        main = subs;
+        break;
+      }
+    }
+    result.set(WEEKDAY_SEQUENCE[i], [...main, ...allSubjects.filter((s) => !main.includes(s))]);
+  }
+  return result;
+}
+
+/** 日付文字列から日本語曜日を返す（JSTセーフ） */
+function dayOfWeekJa(dateStr: string): string {
+  return WEEKDAY_SEQUENCE[new Date(`${dateStr}T00:00:00`).getDay()];
+}
+
+/** ラウンドロビン配分の対象アイテム（通常タスク＋有効期間） */
+type RegularItem = {
+  task: TextbookRow;
+  windowStart: string; // 授業日（この日より後が有効）
+  windowEnd: string; // 次の授業日（この日より前が有効）。空なら配置不可
+};
+
+/**
+ * 通常タスクを日付順・曜日ごとの科目巡回でラウンドロビン配分する。
+ *
+ * - 科目ごとに優先度（must→normal→bonus）→締切早い順のキューを作る。
+ * - 日付順に各日を見て、その曜日の科目巡回順に「1タスクずつ」詰める（1巡で全科目に枠を回す）。
+ *   先頭＝メイン科目が毎巡で先取りするため、メイン科目が自然と厚くなりつつ他科目も入る。
+ * - 各タスクは自分のサイクル期間内（授業日〜次授業日の間）の日にのみ置ける。
+ * - 授業日（塾あり）はマスト専用とするため通常タスクを置かない。
+ */
+function assignRegularRoundRobin(
+  items: RegularItem[],
+  days: DaySlot[],
+  weekdayOrder: WeekdaySubjectOrder,
+  lessonDates: Set<string>,
+  assignments: Assignment[],
+  unassigned: ScheduleResult["unassigned"],
+): void {
+  if (items.length === 0) return;
+  const priorityOrder = { must: 0, normal: 1, bonus: 2 } as const;
+
+  const queues = new Map<string, RegularItem[]>();
+  for (const it of items) {
+    if (!queues.has(it.task.subject)) queues.set(it.task.subject, []);
+    queues.get(it.task.subject)!.push(it);
+  }
+  for (const q of queues.values()) {
+    q.sort(
+      (a, b) =>
+        priorityOrder[a.task.priority] - priorityOrder[b.task.priority] ||
+        a.windowStart.localeCompare(b.windowStart) ||
+        a.task.partName.localeCompare(b.task.partName),
+    );
+  }
+  const allSubjects = [...queues.keys()];
+
+  const dayList = days
+    .filter((d) => d.remainingMinutes > 0 && !lessonDates.has(d.date))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  for (const day of dayList) {
+    const configured = weekdayOrder.get(dayOfWeekJa(day.date)) ?? [];
+    // 設定にない科目はキューの登場順で末尾に補完（取りこぼし防止）
+    const order = [...configured, ...allSubjects.filter((s) => !configured.includes(s))];
+    let placed = true;
+    while (day.remainingMinutes > 0 && placed) {
+      placed = false;
+      for (const subject of order) {
+        const q = queues.get(subject);
+        if (!q || q.length === 0) continue;
+        const idx = q.findIndex(
+          (it) =>
+            it.windowEnd !== "" &&
+            it.windowStart < day.date &&
+            day.date < it.windowEnd &&
+            it.task.estimatedMinutes <= day.remainingMinutes,
+        );
+        if (idx < 0) continue;
+        const [it] = q.splice(idx, 1);
+        day.remainingMinutes -= it.task.estimatedMinutes;
+        assignments.push({
+          date: day.date,
+          subject: it.task.subject,
+          textbookId: it.task.textbookId,
+          partName: it.task.partName,
+          estimatedMinutes: it.task.estimatedMinutes,
+          priority: it.task.priority,
+        });
+        placed = true;
+      }
+    }
+  }
+
+  for (const q of queues.values()) {
+    for (const it of q) {
+      unassigned.push({
+        partName: it.task.partName,
+        subject: it.task.subject,
+        reason: "時間枠に収まらなかった",
+      });
+    }
+  }
+}
+
+/** 日課パートを「必須日課を先に」並べ替える（in-place、安定的に先頭へ寄せる） */
+function sortEssentialFirst<T extends { subject: string; partName: string }>(
+  parts: T[],
+  essential: EssentialDaily[],
+): void {
+  parts.sort((a, b) => {
+    const ae = isEssentialDaily(a.subject, a.partName, essential) ? 0 : 1;
+    const be = isEssentialDaily(b.subject, b.partName, essential) ? 0 : 1;
+    return ae - be;
+  });
+}
+
+/** 日課パートを対象日へ均等配分する（残時間を消費しながら assignments に追加） */
+function spreadDailyAcross(part: TextbookRow, dayRefs: DaySlot[], assignments: Assignment[]): void {
+  if (dayRefs.length === 0) return;
+  const minutesPerDay = Math.ceil(part.estimatedMinutes / dayRefs.length);
+  for (const day of dayRefs) {
+    const allocated = Math.min(minutesPerDay, day.remainingMinutes);
+    if (allocated > 0) {
+      day.remainingMinutes -= allocated;
+      assignments.push({
+        date: day.date,
+        subject: part.subject,
+        textbookId: part.textbookId,
+        partName: part.partName,
+        estimatedMinutes: allocated,
+        priority: part.priority,
+      });
+    }
+  }
+}
+
 // ---- ローカル日付ユーティリティ（JSTセーフ） ----
 
 export function formatLocalDate(d: Date): string {
@@ -98,6 +333,22 @@ export async function readDayTypeLimits(spreadsheetId: string): Promise<Map<stri
   return map;
 }
 
+/** 設定シートから日程タイプごとのマスト全完了ポイントを読む */
+export async function readDayTypePoints(spreadsheetId: string): Promise<Map<string, number>> {
+  // 日程タイプ定義テーブル: A列=タイプ名, D列=マスト全完了ポイント（pt）。
+  // ヘッダー行（D列が数値でない）は数値チェックで除外される。
+  const rows = await readSheet(spreadsheetId, `${SETTINGS_SHEET}!A14:D25`);
+  const map = new Map<string, number>();
+  for (const row of rows) {
+    const name = row[0];
+    const points = Number.parseInt(row[3], 10);
+    if (name && Number.isFinite(points)) {
+      map.set(name, points);
+    }
+  }
+  return map;
+}
+
 /** 年間スケジュールを読む */
 export async function readCalendar(spreadsheetId: string): Promise<CalendarDay[]> {
   const rows = await readSheet(spreadsheetId, `${SCHEDULE_SHEET}!A:D`);
@@ -110,6 +361,83 @@ export async function readCalendar(spreadsheetId: string): Promise<CalendarDay[]
       dayType: r[2] ?? "",
       note: r[3] ?? "",
     }));
+}
+
+/** 設定シートの SAPIX_TIMETABLE_JSON をパースする（未設定・失敗時は null） */
+export function parseTimetableSetting(json: string | undefined): SapixClassTimetable | null {
+  if (!json) return null;
+  try {
+    return JSON.parse(json) as SapixClassTimetable;
+  } catch {
+    console.warn("時間割の解析に失敗、フラット配分にフォールバック");
+    return null;
+  }
+}
+
+/**
+ * 年間スケジュールの自由記述な日程タイプ名を、設定シートの正規タイプへ解決する。
+ *
+ * SAPIX のテスト名・講習名は回ごとに変わる（例: 「7月度組分けテスト」「夏期講習マンスリー
+ * 確認テスト」）。これらを設定シートの日程タイプ表に都度追加するのは現実的でないため、
+ * キーワードで正規タイプへ寄せる。判定順:
+ *   1. 設定表に登録済みの正規名と完全一致 → そのまま
+ *   2. 「テスト」「サピックスオープン」を含む → 試験日（※「夏期講習〜テスト」もテスト優先）
+ *   3. 「講習」を含む → 講習（春期・夏期・冬期をまとめる）
+ *   4. それ以外（未知の名前）→ 平日（デフォルト）
+ */
+export function normalizeDayType(rawType: string, knownTypes: Set<string>): string {
+  if (!rawType) return "平日";
+  if (knownTypes.has(rawType)) return rawType;
+  if (rawType.includes("テスト") || rawType.includes("サピックスオープン")) return "試験日";
+  if (rawType.includes("講習")) return "講習";
+  return "平日";
+}
+
+/**
+ * 時間割を基準にカレンダーを解釈し、日付→日程タイプのマップと授業日集合を返す。
+ *
+ * 年間スケジュールは全クラス共通の授業日に「塾あり」を付けるため、このクラスの授業曜日
+ * （時間割にある曜日）でない「塾あり」日が混ざる。これらは実際には授業がない学習日なので
+ * 「平日」として扱い、通常タスク（宿題）を置けるようにする。授業曜日の「塾あり」のみを
+ * 真の授業日（マスト専用日）とみなす。重複行は Map / Set により自動的に集約される。
+ *
+ * 日程タイプ名は normalizeDayType で正規タイプへ解決する。さらに試験日の前日1日を
+ * 「試験前」に昇格させる（前日が塾あり等で勉強枠が確保済みの日は上書きしない）。
+ */
+export function buildCalendarView(
+  calendar: CalendarDay[],
+  timetable: SapixClassTimetable | null,
+  knownTypes: Set<string> = new Set(),
+): { calendarMap: Map<string, string>; lessonDates: Set<string> } {
+  const lessonWeekdays = new Set(timetable?.schedule.map((s) => s.dayOfWeek) ?? []);
+  const calendarMap = new Map<string, string>();
+  for (const day of calendar) {
+    let type = day.dayType;
+    if (
+      type === "塾あり" &&
+      lessonWeekdays.size > 0 &&
+      !lessonWeekdays.has(dayOfWeekJa(day.date))
+    ) {
+      type = "平日";
+    }
+    calendarMap.set(day.date, normalizeDayType(type, knownTypes));
+  }
+  const lessonDates = new Set([...calendarMap].filter(([, t]) => t === "塾あり").map(([d]) => d));
+
+  // 試験日の前日1日を「試験前」に昇格。ただし塾あり・講習・試験日・試験前など
+  // 既に勉強枠が確保されている日は上書きしない（カレンダー未登録/平日/休日のみ対象）。
+  const examDates = [...calendarMap].filter(([, t]) => t === "試験日").map(([d]) => d);
+  for (const examDate of examDates) {
+    const prev = new Date(`${examDate}T00:00:00`);
+    prev.setDate(prev.getDate() - 1);
+    const prevDate = formatLocalDate(prev);
+    const prevType = calendarMap.get(prevDate);
+    if (prevType === undefined || prevType === "平日" || prevType === "休日") {
+      calendarMap.set(prevDate, "試験前");
+    }
+  }
+
+  return { calendarMap, lessonDates };
 }
 
 /** もらったテキストの全パートを読む */
@@ -145,7 +473,11 @@ type DaySlot = { date: string; remainingMinutes: number };
  * - 毎日系タスク（デイリーステップ、基礎力トレーニング、漢字等）は全日に均等配分
  * - 通常タスクは科目ごとにまとめて、優先度順（must → normal → bonus）に前詰め
  */
-export function assignPartsToDays(parts: TextbookRow[], availableDays: DaySlot[]): ScheduleResult {
+export function assignPartsToDays(
+  parts: TextbookRow[],
+  availableDays: DaySlot[],
+  essential: EssentialDaily[] = DEFAULT_ESSENTIAL_DAILY,
+): ScheduleResult {
   const assignments: Assignment[] = [];
   const unassigned: ScheduleResult["unassigned"] = [];
   const days = availableDays.map((d) => ({ ...d }));
@@ -153,6 +485,9 @@ export function assignPartsToDays(parts: TextbookRow[], availableDays: DaySlot[]
   // 毎日系と通常タスクを分離
   const dailyParts = parts.filter((p) => isDailyTask(p.partName));
   const regularParts = parts.filter((p) => !isDailyTask(p.partName));
+
+  // 必須日課を先に配分して時間枠を確保する（残りのマスト日課は後）
+  sortEssentialFirst(dailyParts, essential);
 
   // ---- 毎日系タスク: 日数で割って各日に配分 ----
   const activeDays = days.filter((d) => d.remainingMinutes > 0);
@@ -371,6 +706,9 @@ export function assignPartsToCycles(
   parts: TextbookRow[],
   cycles: LessonCycle[],
   allDays: DaySlot[],
+  essential: EssentialDaily[] = DEFAULT_ESSENTIAL_DAILY,
+  weekdayOrder: WeekdaySubjectOrder = new Map(),
+  lessonDates: Set<string> = new Set(),
 ): ScheduleResult {
   const assignments: Assignment[] = [];
   const unassigned: ScheduleResult["unassigned"] = [];
@@ -407,14 +745,41 @@ export function assignPartsToCycles(
     }
   }
 
-  // Step 2: サイクル内配分
   const assignedPartKeys = new Set<string>();
   const dailyCycleKeywords = TEXTBOOK_BOUND_DAILY_KEYWORDS;
 
+  const cycleDayRefsOf = (cycle: LessonCycle): DaySlot[] =>
+    cycle.availableDays
+      .map((cd) => days.find((d) => d.date === cd.date))
+      .filter((d): d is DaySlot => d != null && d.remainingMinutes > 0);
+
+  // Step 2a: 必須日課を全サイクル横断で先に確保（科目をまたいで最優先）。
+  // ここで配分したパートは assignedPartKeys に入り、Step 2b の通常配分から除外される。
+  for (const cycle of cycles) {
+    if (cycle.availableDays.length === 0) continue;
+    const cycleDayRefs = cycleDayRefsOf(cycle);
+    if (cycleDayRefs.length === 0) continue;
+
+    const essentialDaily = cycleParts.filter(
+      (p) =>
+        p.textbookId === cycle.textbookId &&
+        !assignedPartKeys.has(`${p.textbookId}::${p.partName}`) &&
+        dailyCycleKeywords.some((kw) => p.partName.includes(kw)) &&
+        isEssentialDaily(p.subject, p.partName, essential),
+    );
+    for (const part of essentialDaily) {
+      spreadDailyAcross(part, cycleDayRefs, assignments);
+      assignedPartKeys.add(`${part.textbookId}::${part.partName}`);
+    }
+  }
+
+  // Step 2b: サイクル内配分（残りの日課・デイリーチェック）＋通常タスクの収集
+  // 通常タスクはここでは配分せず、Step 2c で曜日巡回ラウンドロビンにまとめて回す。
+  const regularItems: RegularItem[] = [];
   for (const cycle of cycles) {
     if (cycle.availableDays.length === 0) continue;
 
-    // このサイクルに属するパーツ
+    // このサイクルに属するパーツ（必須日課は Step 2a で配分済みのため除外される）
     const partsInCycle = cycleParts.filter(
       (p) =>
         p.textbookId === cycle.textbookId &&
@@ -422,9 +787,7 @@ export function assignPartsToCycles(
     );
 
     // サイクル内のday参照（days配列のポインタを使って残時間を共有）
-    const cycleDayRefs = cycle.availableDays
-      .map((cd) => days.find((d) => d.date === cd.date))
-      .filter((d): d is DaySlot => d != null && d.remainingMinutes > 0);
+    const cycleDayRefs = cycleDayRefsOf(cycle);
 
     if (cycleDayRefs.length === 0) {
       for (const p of partsInCycle) {
@@ -438,7 +801,7 @@ export function assignPartsToCycles(
       continue;
     }
 
-    // カテゴリ分け
+    // カテゴリ分け（必須日課は Step 2a で配分済みのためここには含まれない）
     const dailyInCycle = partsInCycle.filter((p) =>
       dailyCycleKeywords.some((kw) => p.partName.includes(kw)),
     );
@@ -451,21 +814,7 @@ export function assignPartsToCycles(
 
     // デイリー系 → サイクル内均等配分
     for (const part of dailyInCycle) {
-      const minutesPerDay = Math.ceil(part.estimatedMinutes / cycleDayRefs.length);
-      for (const day of cycleDayRefs) {
-        const allocated = Math.min(minutesPerDay, day.remainingMinutes);
-        if (allocated > 0) {
-          day.remainingMinutes -= allocated;
-          assignments.push({
-            date: day.date,
-            subject: part.subject,
-            textbookId: part.textbookId,
-            partName: part.partName,
-            estimatedMinutes: allocated,
-            priority: part.priority,
-          });
-        }
-      }
+      spreadDailyAcross(part, cycleDayRefs, assignments);
       assignedPartKeys.add(`${part.textbookId}::${part.partName}`);
     }
 
@@ -509,44 +858,24 @@ export function assignPartsToCycles(
       assignedPartKeys.add(`${part.textbookId}::${part.partName}`);
     }
 
-    // 通常タスク → must前半、normal/bonus後半
-    const priorityOrder = { must: 0, normal: 1, bonus: 2 };
-    regular.sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
-
-    const midpoint = Math.ceil(cycleDayRefs.length / 2);
+    // 通常タスク → Step 2c のラウンドロビン用に収集（サイクル期間を有効期間として保持）
     for (const part of regular) {
-      // mustはサイクル前半、それ以外は後半から探す
-      const searchStart = part.priority === "must" ? 0 : midpoint;
-      const searchDays = [
-        ...cycleDayRefs.slice(searchStart),
-        ...cycleDayRefs.slice(0, searchStart),
-      ];
-      const day = searchDays.find((d) => d.remainingMinutes >= part.estimatedMinutes);
-      if (day) {
-        day.remainingMinutes -= part.estimatedMinutes;
-        assignments.push({
-          date: day.date,
-          subject: part.subject,
-          textbookId: part.textbookId,
-          partName: part.partName,
-          estimatedMinutes: part.estimatedMinutes,
-          priority: part.priority,
-        });
-      } else {
-        unassigned.push({
-          partName: part.partName,
-          subject: part.subject,
-          reason: "時間枠に収まらなかった",
-        });
-      }
+      regularItems.push({
+        task: part,
+        windowStart: cycle.lessonDate,
+        windowEnd: cycle.deadlineDate,
+      });
       assignedPartKeys.add(`${part.textbookId}::${part.partName}`);
     }
   }
 
+  // Step 2c: 通常タスクを日付順・曜日ごとの科目巡回でラウンドロビン配分
+  assignRegularRoundRobin(regularItems, days, weekdayOrder, lessonDates, assignments, unassigned);
+
   // サイクルに割り当てられなかった孤児パーツ → フラット配分にフォールバック
   const orphans = cycleParts.filter((p) => !assignedPartKeys.has(`${p.textbookId}::${p.partName}`));
   if (orphans.length > 0) {
-    const fallback = assignPartsToDays(orphans, days);
+    const fallback = assignPartsToDays(orphans, days, essential);
     assignments.push(...fallback.assignments);
     unassigned.push(...fallback.unassigned);
   }
@@ -563,16 +892,12 @@ export function buildAvailableDays(
   calendarMap: Map<string, string>,
   dayTypeLimits: Map<string, number>,
 ): DaySlot[] {
+  // 正規化済みでも設定表に未登録のタイプ（例: 「講習」行が未追加）が残りうるため、
+  // その場合は 0 分にせず平日上限へフォールバックして、意図せぬ REST DAY 化を防ぐ。
+  const fallback = dayTypeLimits.get("平日") ?? 120;
   return dateRange.map((date) => {
     const dayType = calendarMap.get(date);
-    let remainingMinutes: number;
-    if (!dayType) {
-      remainingMinutes = dayTypeLimits.get("平日") ?? 120;
-    } else if (dayTypeLimits.has(dayType)) {
-      remainingMinutes = dayTypeLimits.get(dayType)!;
-    } else {
-      remainingMinutes = 0;
-    }
+    const remainingMinutes = dayType ? (dayTypeLimits.get(dayType) ?? fallback) : fallback;
     return { date, remainingMinutes };
   });
 }
@@ -601,30 +926,41 @@ export async function generateSchedule(
     (p) => !p.releaseDate || (p.releaseDate >= releaseWindowStartStr && p.releaseDate < endDate),
   );
 
-  const calendarMap = new Map<string, string>();
-  for (const day of calendar) {
-    calendarMap.set(day.date, day.dayType);
-  }
+  // 時間割を先に読む（カレンダー補正・巡回順の自動導出に使う）
+  const timetable = parseTimetableSetting(await readSetting("SAPIX_TIMETABLE_JSON", spreadsheetId));
+  // 時間割基準でカレンダーを補正（授業曜日でない「塾あり」は平日扱い）し、授業日集合を得る
+  const { calendarMap, lessonDates } = buildCalendarView(
+    calendar,
+    timetable,
+    new Set(dayTypeLimits.keys()),
+  );
 
   const dateRange = generateDateRange(startDate, endDate);
   const availableDays = buildAvailableDays(dateRange, calendarMap, dayTypeLimits);
 
+  // 必須日課（マスト内で先に時間枠を確保するタスク）を設定シートから読む
+  const essential = parseEssentialDaily(await readSetting("ESSENTIAL_DAILY", spreadsheetId));
+
+  // 曜日ごとの科目巡回順（設定優先、未設定なら時間割から自動導出）
+  let weekdayOrder = parseWeekdaySubjectOrder(
+    await readSetting("WEEKDAY_SUBJECT_ORDER", spreadsheetId),
+  );
+
   // サイクル対応: 時間割がある場合はサイクル配分を使用
   let result: ScheduleResult;
-  const timetableJson = await readSetting("SAPIX_TIMETABLE_JSON", spreadsheetId);
-  if (timetableJson) {
-    try {
-      const timetable = JSON.parse(
-        timetableJson,
-      ) as import("../ai/interface.js").SapixClassTimetable;
-      const cycles = buildLessonCycles(calendar, timetable, availableDays, parts);
-      result = assignPartsToCycles(parts, cycles, availableDays);
-    } catch {
-      console.warn("時間割の解析に失敗、フラット配分にフォールバック");
-      result = assignPartsToDays(parts, availableDays);
-    }
+  if (timetable) {
+    if (weekdayOrder.size === 0) weekdayOrder = deriveWeekdaySubjectOrder(timetable);
+    const cycles = buildLessonCycles(calendar, timetable, availableDays, parts);
+    result = assignPartsToCycles(
+      parts,
+      cycles,
+      availableDays,
+      essential,
+      weekdayOrder,
+      lessonDates,
+    );
   } else {
-    result = assignPartsToDays(parts, availableDays);
+    result = assignPartsToDays(parts, availableDays, essential);
   }
 
   // 毎日タスク（テキスト無関係）を各日に追加
@@ -678,7 +1014,35 @@ export async function generateSchedule(
     .sort((a, b) => a.date.localeCompare(b.date));
 
   if (!dryRun) {
-    // 未着手行を一括クリア（連続行をまとめてバッチ化）
+    // 「追記 → クリア」の順で書き込む。
+    // - appendSheet はクリアで生じた空行にオフセット追記する場合があるため、既存データ末尾の
+    //   次の行に writeSheet で明示的に書き込む（位置を自前で制御する）。
+    // - writeSheet（values.update）はグリッドを自動拡張しないため、書き込み前に
+    //   ensureRowCount で行数を確保する（行数上限超過による失敗を防ぐ）。
+    // - クリアより先に追記することで、万一どこかで失敗してもクリア済みデータが消えたまま
+    //   になる事故を防ぐ（最悪でも重複行が残るだけで、再実行で解消できる）。
+    //   追記は既存データより後の行に置くため、後続のクリア対象行インデックスは変わらない。
+    const rows = sorted.map((a) => [
+      `'${a.date}`,
+      a.subject,
+      a.textbookId,
+      a.partName,
+      String(a.estimatedMinutes),
+      a.priority,
+      "未着手",
+      "",
+      "",
+    ]);
+
+    if (rows.length > 0) {
+      const startRow = existingHomework.length + 1;
+      const endRow = startRow + rows.length - 1;
+      // 余裕を持って拡張し、毎回の拡張呼び出しを減らす
+      await ensureRowCount(spreadsheetId, HOMEWORK_SHEET, endRow + 100);
+      await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!A${startRow}:I${endRow}`, rows);
+    }
+
+    // 置き換え対象の旧・未着手行を一括クリア（連続行をまとめてバッチ化）
     if (rowsToClear.length > 0) {
       // 連続する行をグループ化して一括writeSheet
       rowsToClear.sort((a, b) => a - b);
@@ -710,30 +1074,6 @@ export async function generateSchedule(
         ]);
         await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!A${start}:I${end}`, emptyRows);
       }
-    }
-
-    // 新しい行を追記
-    const rows = sorted.map((a) => [
-      `'${a.date}`,
-      a.subject,
-      a.textbookId,
-      a.partName,
-      String(a.estimatedMinutes),
-      a.priority,
-      "未着手",
-      "",
-      "",
-    ]);
-
-    if (rows.length > 0) {
-      // appendSheet はクリアで生じた空行にオフセット追記する場合があるため、
-      // 既存データ末尾の次の行に writeSheet で明示的に書き込む
-      const startRow = existingHomework.length + 1;
-      await writeSheet(
-        spreadsheetId,
-        `${HOMEWORK_SHEET}!A${startRow}:I${startRow + rows.length - 1}`,
-        rows,
-      );
     }
   }
 
@@ -773,8 +1113,12 @@ export async function scheduleNewlyReleasedTextbooks(spreadsheetId: string): Pro
     readCalendar(spreadsheetId),
   ]);
 
-  const calendarMap = new Map<string, string>();
-  for (const day of calendar) calendarMap.set(day.date, day.dayType);
+  const timetable = parseTimetableSetting(await readSetting("SAPIX_TIMETABLE_JSON", spreadsheetId));
+  const { calendarMap, lessonDates } = buildCalendarView(
+    calendar,
+    timetable,
+    new Set(dayTypeLimits.keys()),
+  );
 
   // 今日から30日後まで（十分なウィンドウ）
   const today = new Date();
@@ -783,20 +1127,25 @@ export async function scheduleNewlyReleasedTextbooks(spreadsheetId: string): Pro
   const dateRange = generateDateRange(formatLocalDate(today), formatLocalDate(endDate));
   const availableDays = buildAvailableDays(dateRange, calendarMap, dayTypeLimits);
 
+  const essential = parseEssentialDaily(await readSetting("ESSENTIAL_DAILY", spreadsheetId));
+  let weekdayOrder = parseWeekdaySubjectOrder(
+    await readSetting("WEEKDAY_SUBJECT_ORDER", spreadsheetId),
+  );
+
   let result: ScheduleResult;
-  const timetableJson = await readSetting("SAPIX_TIMETABLE_JSON", spreadsheetId);
-  if (timetableJson) {
-    try {
-      const timetable = JSON.parse(
-        timetableJson,
-      ) as import("../ai/interface.js").SapixClassTimetable;
-      const cycles = buildLessonCycles(calendar, timetable, availableDays, unscheduled);
-      result = assignPartsToCycles(unscheduled, cycles, availableDays);
-    } catch {
-      result = assignPartsToDays(unscheduled, availableDays);
-    }
+  if (timetable) {
+    if (weekdayOrder.size === 0) weekdayOrder = deriveWeekdaySubjectOrder(timetable);
+    const cycles = buildLessonCycles(calendar, timetable, availableDays, unscheduled);
+    result = assignPartsToCycles(
+      unscheduled,
+      cycles,
+      availableDays,
+      essential,
+      weekdayOrder,
+      lessonDates,
+    );
   } else {
-    result = assignPartsToDays(unscheduled, availableDays);
+    result = assignPartsToDays(unscheduled, availableDays, essential);
   }
 
   // 書き込み

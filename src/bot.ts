@@ -18,8 +18,10 @@ import {
   completeTaskEarly,
   formatMorningMessage,
   formatProgressMessage,
+  formatWeekMessage,
   getTodayHomework,
   getUpcomingTasks,
+  getWeekHomework,
 } from "./functions/daily-homework.js";
 import { matchTasksByName } from "./functions/match-tasks.js";
 import { createSwitchClient } from "./functions/nintendo-switch.js";
@@ -42,6 +44,10 @@ function requireEnv(key: string): string {
 const todayTaskCommand = new SlashCommandBuilder()
   .setName("今日のタスク")
   .setDescription("今日の宿題一覧と進捗を表示する");
+
+const weekTaskCommand = new SlashCommandBuilder()
+  .setName("週間タスク")
+  .setDescription("今日から1週間分の宿題を表示する");
 
 const pointCheckCommand = new SlashCommandBuilder()
   .setName("ポイント確認")
@@ -122,6 +128,7 @@ const bigupRebuildCommand = new SlashCommandBuilder()
 
 const commands = [
   todayTaskCommand,
+  weekTaskCommand,
   pointCheckCommand,
   pointUseCommand,
   pointGrantCommand,
@@ -194,6 +201,17 @@ export async function startBot(): Promise<void> {
       const homework = await getTodayHomework(spreadsheetId);
       const msg = formatProgressMessage(homework);
       await interaction.editReply(msg);
+      return;
+    }
+
+    if (interaction.commandName === "週間タスク") {
+      await interaction.deferReply();
+      const weekly = await getWeekHomework(spreadsheetId);
+      const messages = formatWeekMessage(weekly);
+      await interaction.editReply(messages[0]);
+      for (const msg of messages.slice(1)) {
+        await interaction.followUp(msg);
+      }
       return;
     }
 

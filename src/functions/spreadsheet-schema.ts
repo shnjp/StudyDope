@@ -88,27 +88,6 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
     ],
   },
   {
-    name: "ご褒美設定",
-    headerRanges: [
-      {
-        range: "A1:C1",
-        headers: ["達成条件", "付与ポイント（pt）", "有効フラグ"],
-      },
-    ],
-    defaultData: [
-      {
-        range: "A2:C6",
-        values: [
-          ["マスト全完了", "30", "TRUE"],
-          ["マスト全完了(休日)", "30", "TRUE"],
-          ["マスト半分完了(休日)", "30", "TRUE"],
-          ["普通タスク完了", "5", "TRUE"],
-          ["努力目標タスク完了", "10", "TRUE"],
-        ],
-      },
-    ],
-  },
-  {
     name: "設定",
     headerRanges: [
       {
@@ -124,8 +103,8 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
         headers: ["# 日程タイプ定義", ""],
       },
       {
-        range: "A13:C13",
-        headers: ["タイプ名", "説明", "学習時間上限（分）"],
+        range: "A13:D13",
+        headers: ["タイプ名", "説明", "学習時間上限（分）", "マスト全完了ポイント（pt）"],
       },
       {
         range: "A19:B19",
@@ -134,6 +113,22 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
       {
         range: "A20:B20",
         headers: ["種別", "内容"],
+      },
+      {
+        range: "A24:B24",
+        headers: ["# ご褒美ポイント", ""],
+      },
+      {
+        range: "A25:B25",
+        headers: ["条件", "ポイント（pt）"],
+      },
+      {
+        range: "A33:B33",
+        headers: ["# スケジュール配分設定", ""],
+      },
+      {
+        range: "A34:B34",
+        headers: ["キー", "値"],
       },
     ],
     defaultData: [
@@ -151,12 +146,12 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
         ],
       },
       {
-        range: "A14:C18",
+        range: "A14:D18",
         values: [
-          ["平日", "通常の平日（デフォルト）", "120"],
-          ["塾あり", "塾の授業がある日", "60"],
-          ["休日", "土日・祝日", "90"],
-          ["試験前", "試験前日など", "150"],
+          ["平日", "通常の平日（デフォルト）", "120", "30"],
+          ["塾あり", "塾の授業がある日", "60", "30"],
+          ["休日", "土日・祝日", "90", "30"],
+          ["試験前", "試験前日など", "150", "30"],
         ],
       },
       {
@@ -164,6 +159,27 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
         values: [
           ["優先度判定", "（ここに優先度判定のルールを記入）"],
           ["スケジューリング", "（ここにスケジューリングのルールを記入）"],
+        ],
+      },
+      {
+        range: "A26:B31",
+        values: [
+          ["マスト半分完了", "30"],
+          ["普通タスク完了", "5"],
+          ["努力目標タスク完了", "10"],
+          ["普通タスク3件完了", "0"],
+          ["繰越マスト完了", "0"],
+          ["全タスク完了", "0"],
+        ],
+      },
+      {
+        range: "A35:B36",
+        values: [
+          ["ESSENTIAL_DAILY", "算数/基礎力トレーニング, 国語/言葉ナビ, 理科/デイリーステップ"],
+          [
+            "WEEKDAY_SUBJECT_ORDER",
+            "火:算数,国語,理科,社会; 木:国語,理科,社会,算数; 土:理科,社会,算数,国語; 日:算数,国語,理科,社会",
+          ],
         ],
       },
     ],
@@ -179,4 +195,6 @@ export const REQUIRED_SETTING_KEYS = [
   "GDRIVE_HOMEWORK_FOLDER_ID",
   "GDRIVE_TOC_FOLDER_ID",
   "GDRIVE_SCHEDULE_FOLDER_ID",
+  "ESSENTIAL_DAILY",
+  "WEEKDAY_SUBJECT_ORDER",
 ];
