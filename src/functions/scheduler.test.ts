@@ -7,12 +7,15 @@ import {
   assignPartsToCycles,
   assignPartsToDays,
   buildAvailableDays,
+  deriveWeekdaySubjectOrder,
   formatLocalDate,
   generateDateRange,
   isEssentialDaily,
   parseEssentialDaily,
+  parseWeekdaySubjectOrder,
   readDayTypeLimits,
 } from "./scheduler.js";
+import type { SapixClassTimetable } from "../ai/interface.js";
 import { readSheet } from "./spreadsheet.js";
 
 vi.mock("./spreadsheet.js", () => ({
@@ -292,6 +295,146 @@ describe("assignPartsToCycles", () => {
     const assigned = result.assignments.map((a) => `${a.subject}:${a.partName}`);
     expect(assigned).toContain("理科:デイリーステップ");
     expect(result.unassigned.map((u) => u.partName)).toContain("確認問題");
+  });
+});
+
+// ---- parseWeekdaySubjectOrder ----
+
+describe("parseWeekdaySubjectOrder", () => {
+  it("曜日→科目巡回順をパースする", () => {
+    const result = parseWeekdaySubjectOrder("火:算数,国語,理科,社会; 木:国語,理科,社会,算数");
+    expect(result.get("火")).toEqual(["算数", "国語", "理科", "社会"]);
+    expect(result.get("木")).toEqual(["国語", "理科", "社会", "算数"]);
+  });
+
+  it("読点・全角コロンも受け付ける", () => {
+    const result = parseWeekdaySubjectOrder("土：理科、社会、算数");
+    expect(result.get("土")).toEqual(["理科", "社会", "算数"]);
+  });
+
+  it("未設定・空なら空Mapを返す", () => {
+    expect(parseWeekdaySubjectOrder(undefined).size).toBe(0);
+    expect(parseWeekdaySubjectOrder("   ").size).toBe(0);
+  });
+});
+
+// ---- deriveWeekdaySubjectOrder ----
+
+describe("deriveWeekdaySubjectOrder", () => {
+  // 月=算数 / 水=国語 / 金=理科社会 の時間割
+  const timetable: SapixClassTimetable = {
+    className: "5A",
+    schedule: [
+      { dayOfWeek: "月", subjects: ["算数B", "算数A"] },
+      { dayOfWeek: "水", subjects: ["国語B", "国語A"] },
+      { dayOfWeek: "金", subjects: ["社会", "理科"] },
+    ],
+  };
+
+  it("各曜日のメイン科目を直近の授業科目にする", () => {
+    const order = deriveWeekdaySubjectOrder(timetable);
+    // 火は直前の月(算数)がメイン
+    expect(order.get("火")?.[0]).toBe("算数");
+    // 木は直前の水(国語)がメイン
+    expect(order.get("木")?.[0]).toBe("国語");
+    // 土は直前の金(理科社会)がメイン
+    expect(order.get("土")?.slice(0, 2)).toEqual(["社会", "理科"]);
+  });
+
+  it("全曜日に全科目が含まれる（取りこぼしなし）", () => {
+    const order = deriveWeekdaySubjectOrder(timetable);
+    for (const dow of ["月", "火", "水", "木", "金", "土", "日"]) {
+      expect(order.get(dow)?.length).toBe(4);
+    }
+  });
+});
+
+// ---- assignPartsToCycles（曜日巡回ラウンドロビン） ----
+
+describe("assignPartsToCycles 曜日巡回ラウンドロビン", () => {
+  it("曜日のメイン科目を先頭に巡回し、他科目も埋まる（算数独占を防ぐ）", () => {
+    // 1サイクル・利用可能日は火(算数メイン)1日・90分。
+    // 算数3件・理科1件・社会1件(各15分)を巡回配分すると、算数だけで埋めず理科社会も入る。
+    const parts: TextbookRow[] = [
+      makeTask({ partName: "算数1", subject: "算数", textbookId: "510-05", estimatedMinutes: 15 }),
+      makeTask({ partName: "算数2", subject: "算数", textbookId: "510-05", estimatedMinutes: 15 }),
+      makeTask({ partName: "算数3", subject: "算数", textbookId: "510-05", estimatedMinutes: 15 }),
+      makeTask({ partName: "理科1", subject: "理科", textbookId: "530-05", estimatedMinutes: 15 }),
+      makeTask({ partName: "社会1", subject: "社会", textbookId: "540-05", estimatedMinutes: 15 }),
+    ];
+    const cycles: LessonCycle[] = [
+      {
+        subject: "算数",
+        dNumber: "05",
+        lessonDate: "2026-06-29", // 月
+        deadlineDate: "2026-07-06",
+        textbookId: "510-05",
+        availableDays: [{ date: "2026-06-30", remainingMinutes: 90 }], // 火
+      },
+      {
+        subject: "理科",
+        dNumber: "05",
+        lessonDate: "2026-06-26", // 金
+        deadlineDate: "2026-07-03",
+        textbookId: "530-05",
+        availableDays: [{ date: "2026-06-30", remainingMinutes: 90 }],
+      },
+      {
+        subject: "社会",
+        dNumber: "05",
+        lessonDate: "2026-06-26",
+        deadlineDate: "2026-07-03",
+        textbookId: "540-05",
+        availableDays: [{ date: "2026-06-30", remainingMinutes: 90 }],
+      },
+    ];
+    const allDays = [{ date: "2026-06-30", remainingMinutes: 90 }]; // 火・90分
+    const weekdayOrder = new Map([["火", ["算数", "国語", "理科", "社会"]]]);
+
+    const result = assignPartsToCycles(
+      parts,
+      cycles,
+      allDays,
+      DEFAULT_ESSENTIAL_DAILY,
+      weekdayOrder,
+    );
+
+    const subjects = result.assignments.map((a) => a.subject);
+    // 90分=6枠だが、巡回で算数・理科・社会すべてが少なくとも1件入る
+    expect(subjects).toContain("算数");
+    expect(subjects).toContain("理科");
+    expect(subjects).toContain("社会");
+    // 先頭メインの算数が最も多い
+    const count = (s: string) => subjects.filter((x) => x === s).length;
+    expect(count("算数")).toBeGreaterThanOrEqual(count("理科"));
+  });
+
+  it("授業日（lessonDates）には通常タスクを置かない", () => {
+    const parts: TextbookRow[] = [
+      makeTask({ partName: "算数1", subject: "算数", textbookId: "510-05", estimatedMinutes: 15 }),
+    ];
+    const cycles: LessonCycle[] = [
+      {
+        subject: "算数",
+        dNumber: "05",
+        lessonDate: "2026-06-22",
+        deadlineDate: "2026-07-06",
+        textbookId: "510-05",
+        availableDays: [{ date: "2026-06-29", remainingMinutes: 90 }],
+      },
+    ];
+    const allDays = [{ date: "2026-06-29", remainingMinutes: 90 }];
+    // 6/29 を授業日として除外 → 配置されず unassigned
+    const result = assignPartsToCycles(
+      parts,
+      cycles,
+      allDays,
+      DEFAULT_ESSENTIAL_DAILY,
+      new Map(),
+      new Set(["2026-06-29"]),
+    );
+    expect(result.assignments).toHaveLength(0);
+    expect(result.unassigned.map((u) => u.partName)).toContain("算数1");
   });
 });
 

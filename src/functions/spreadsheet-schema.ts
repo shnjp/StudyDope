@@ -122,6 +122,14 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
         range: "A25:B25",
         headers: ["条件", "ポイント（pt）"],
       },
+      {
+        range: "A33:B33",
+        headers: ["# スケジュール配分設定", ""],
+      },
+      {
+        range: "A34:B34",
+        headers: ["キー", "値"],
+      },
     ],
     defaultData: [
       {
@@ -164,6 +172,16 @@ export const SHEET_SCHEMAS: SheetSchema[] = [
           ["全タスク完了", "0"],
         ],
       },
+      {
+        range: "A35:B36",
+        values: [
+          ["ESSENTIAL_DAILY", "算数/基礎力トレーニング, 国語/言葉ナビ, 理科/デイリーステップ"],
+          [
+            "WEEKDAY_SUBJECT_ORDER",
+            "火:算数,国語,理科,社会; 木:国語,理科,社会,算数; 土:理科,社会,算数,国語; 日:算数,国語,理科,社会",
+          ],
+        ],
+      },
     ],
   },
 ];
@@ -177,4 +195,6 @@ export const REQUIRED_SETTING_KEYS = [
   "GDRIVE_HOMEWORK_FOLDER_ID",
   "GDRIVE_TOC_FOLDER_ID",
   "GDRIVE_SCHEDULE_FOLDER_ID",
+  "ESSENTIAL_DAILY",
+  "WEEKDAY_SUBJECT_ORDER",
 ];
