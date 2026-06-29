@@ -179,7 +179,6 @@ describe("processRewardForCompletion", () => {
       undefined,
       undefined,
       undefined,
-      0,
       true, // allTasksCompleted
     );
 

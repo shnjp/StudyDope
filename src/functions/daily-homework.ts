@@ -226,7 +226,7 @@ export async function completeTaskEarly(spreadsheetId: string, task: HomeworkTas
   }
 }
 
-/** 前日の未完了タスクを繰り越す（must→繰越、normal/bonus→BIGUP化） */
+/** 前日の未完了タスクを繰り越す（must/normal/bonus いずれもBIGUP化） */
 export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<HomeworkTask[]> {
   const today = new Date();
   const yesterday = new Date(today);
@@ -248,7 +248,7 @@ export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<H
   const rows: string[][] = [];
   const carried: HomeworkTask[] = [];
 
-  // must未完了 → 翌日にmustとして繰越
+  // must未完了 → 翌日にBIGUPとして繰越
   const unfinishedMust = yesterdayHomework.must.filter((t) => t.status !== "完了");
   for (const t of unfinishedMust) {
     if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
@@ -258,10 +258,10 @@ export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<H
       t.textbookId,
       t.partName,
       String(t.estimatedMinutes),
-      "must",
+      "bigup",
       "未着手",
       "",
-      "前日繰越",
+      "BIGUP(元must)",
     ]);
     carried.push(t);
   }

@@ -223,7 +223,7 @@ describe("carryOverUnfinishedTasks", () => {
     "備考",
   ];
 
-  it("前日のマスト未完了タスクを当日に繰り越す", async () => {
+  it("前日のマスト未完了タスクを当日にBIGUPとして繰り越す", async () => {
     // 前日のデータ（マスト未完了1件、完了1件）
     const yesterdayDate = (() => {
       const d = new Date();
@@ -258,7 +258,7 @@ describe("carryOverUnfinishedTasks", () => {
     expect(result[0].partName).toBe("確認問題");
     // 繰越分のappendSheetが呼ばれていることを確認（毎日タスク等の追加呼び出しもある）
     expect(appendMock).toHaveBeenCalledWith("test-id", "子供の宿題!A:I", [
-      [`'${todayDate}`, "算数", "510-05", "確認問題", "15", "must", "未着手", "", "前日繰越"],
+      [`'${todayDate}`, "算数", "510-05", "確認問題", "15", "bigup", "未着手", "", "BIGUP(元must)"],
     ]);
 
     readMock.mockRestore();

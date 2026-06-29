@@ -97,8 +97,6 @@ export async function processRewardForCompletion(
   normalCompletedCount?: number,
   /** マスト進捗（半分完了判定用）: done=現在の完了数, prevDone=今回の完了前の完了数, total=総数 */
   mustProgress?: { done: number; prevDone: number; total: number },
-  /** 今回のバッチで完了した繰越マストの件数 */
-  carryOverMustCount?: number,
   /** 全タスク（must+normal+bonus+bigup）が完了したか */
   allTasksCompleted?: boolean,
 ): Promise<{ points: number; type: string; newBalance: number }[]> {
@@ -183,21 +181,6 @@ export async function processRewardForCompletion(
         completedPriority === "bigup" ? "BIGUP(努力目標タスク完了)" : "努力目標タスク完了";
       const result = await grantPoints(spreadsheetId, label, points, `${subject} ${partName}`);
       rewards.push({ points, type: label, newBalance: result.newBalance });
-    }
-  }
-
-  // 繰越マスト完了ボーナス（前日繰越のmustタスク1件ごと）
-  if (carryOverMustCount && carryOverMustCount > 0) {
-    const unitPoints = getPoints("繰越マスト完了");
-    if (unitPoints > 0) {
-      const totalPts = unitPoints * carryOverMustCount;
-      const result = await grantPoints(
-        spreadsheetId,
-        "繰越マスト完了",
-        totalPts,
-        `繰越マスト ${carryOverMustCount}件`,
-      );
-      rewards.push({ points: totalPts, type: "繰越マスト完了", newBalance: result.newBalance });
     }
   }
 

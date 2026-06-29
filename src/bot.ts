@@ -516,9 +516,6 @@ export async function startBot(): Promise<void> {
       ];
       const allTasksCompleted =
         rewardAllTasks.length > 0 && rewardAllTasks.every((t) => t.status === "完了");
-      const carryOverMustCount =
-        target.priority === "must" && target.note?.includes("前日繰越") ? 1 : 0;
-
       if (target.priority === "must") {
         const r = await processRewardForCompletion(
           spreadsheetId,
@@ -529,7 +526,6 @@ export async function startBot(): Promise<void> {
           undefined,
           undefined,
           { done: mustDone, prevDone: mustDone - 1, total: mustTotal },
-          carryOverMustCount,
           allTasksCompleted,
         );
         rewardResults.push(...r);
@@ -543,7 +539,6 @@ export async function startBot(): Promise<void> {
           undefined,
           undefined,
           undefined,
-          0,
           allTasksCompleted,
         );
         rewardResults.push(...r);
@@ -557,7 +552,6 @@ export async function startBot(): Promise<void> {
           undefined,
           undefined,
           undefined,
-          0,
           true,
         );
         rewardResults.push(...r);
@@ -923,11 +917,8 @@ export async function startBot(): Promise<void> {
         rewards.push(...r);
       }
     }
-    // マスト進捗による報酬（半分完了 / 全完了 / 繰越マスト / 全タスク完了）
+    // マスト進捗による報酬（半分完了 / 全完了 / 全タスク完了）
     const mustCompletedNow = toComplete.filter((t) => t.priority === "must").length;
-    const carryOverMustCount = toComplete.filter(
-      (t) => t.priority === "must" && t.note?.includes("前日繰越"),
-    ).length;
     const rewardAllTasks = [
       ...updatedHomework.must,
       ...updatedHomework.normal,
@@ -948,7 +939,6 @@ export async function startBot(): Promise<void> {
         mustCompletedNow > 0
           ? { done: mustDone, prevDone: mustDone - mustCompletedNow, total: mustTotal }
           : undefined,
-        carryOverMustCount,
         allTasksCompleted,
       );
       rewards.push(...r);
@@ -1287,11 +1277,8 @@ async function processOfflineMessages(
           rewards.push(...r);
         }
       }
-      // マスト進捗による報酬（半分完了 / 全完了 / 繰越マスト / 全タスク完了）
+      // マスト進捗による報酬（半分完了 / 全完了 / 全タスク完了）
       const mustCompletedNow = toComplete.filter((t) => t.priority === "must").length;
-      const carryOverMustCount = toComplete.filter(
-        (t) => t.priority === "must" && t.note?.includes("前日繰越"),
-      ).length;
       const rewardAllTasks = [
         ...updatedHomework.must,
         ...updatedHomework.normal,
@@ -1312,7 +1299,6 @@ async function processOfflineMessages(
           mustCompletedNow > 0
             ? { done: mustDone, prevDone: mustDone - mustCompletedNow, total: mustTotal }
             : undefined,
-          carryOverMustCount,
           allTasksCompleted,
         );
         rewards.push(...r);
