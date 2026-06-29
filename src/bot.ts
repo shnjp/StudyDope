@@ -1376,8 +1376,17 @@ function scheduleNotifications(
         // 前日マスト未完了タスクを繰り越す
         const carried = await carryOverUnfinishedTasks(spreadsheetId);
         if (carried.length > 0) {
-          const names = carried.map((t) => `  🔴 ${t.subject} ${t.partName}`).join("\n");
-          await channel.send(`⚠️ 昨日やり残したマストがあるぜ、今日に追加したからな👊\n\n${names}`);
+          // 多すぎるとDiscordの文字数制限を超えてクラッシュするので先頭4件まで表示
+          const CARRY_DISPLAY_LIMIT = 4;
+          const names = carried
+            .slice(0, CARRY_DISPLAY_LIMIT)
+            .map((t) => `  🔴 ${t.subject} ${t.partName}`)
+            .join("\n");
+          const rest = carried.length - CARRY_DISPLAY_LIMIT;
+          const restLine = rest > 0 ? `\n  …ほか${rest}件` : "";
+          await channel.send(
+            `⚠️ 昨日やり残したマストがあるぜ、今日に追加したからな👊\n\n${names}${restLine}`,
+          );
         }
 
         const homework = await getTodayHomework(spreadsheetId);

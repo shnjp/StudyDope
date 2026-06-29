@@ -601,7 +601,13 @@ export function formatProgressMessage(homework: DailyHomework): string {
   if (homework.bigup.length > 0) {
     lines.push("");
     lines.push("🟣 やり残しBIGUP");
-    for (const t of homework.bigup) lines.push(formatTask(t));
+    // 多すぎるとDiscordの文字数制限を超えてクラッシュするので先頭4件まで表示
+    const BIGUP_DISPLAY_LIMIT = 4;
+    for (const t of homework.bigup.slice(0, BIGUP_DISPLAY_LIMIT)) lines.push(formatTask(t));
+    const rest = homework.bigup.length - BIGUP_DISPLAY_LIMIT;
+    if (rest > 0) {
+      lines.push(`  …ほか${rest}件（全部は /bigup一覧 で確認しな👊）`);
+    }
   }
 
   const mustDone = homework.must.filter((t) => t.status === "完了").length;

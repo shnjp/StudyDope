@@ -130,6 +130,31 @@ describe("formatProgressMessage", () => {
     expect(msg).toContain("2/2 マスト完了");
     expect(msg).toContain("パーフェクト");
   });
+
+  it("BIGUPは先頭4件まで表示し、超過分は件数と案内を出す", () => {
+    const hw = makeHomework({
+      bigup: Array.from({ length: 7 }, (_, i) =>
+        makeTask({ partName: `繰越${i + 1}`, priority: "bigup", rowIndex: i + 2 }),
+      ),
+    });
+    const msg = formatProgressMessage(hw);
+    expect(msg).toContain("繰越4");
+    expect(msg).not.toContain("繰越5");
+    expect(msg).toContain("ほか3件");
+    expect(msg).toContain("/bigup一覧");
+  });
+
+  it("BIGUPが4件以内なら案内は出さない", () => {
+    const hw = makeHomework({
+      bigup: Array.from({ length: 4 }, (_, i) =>
+        makeTask({ partName: `繰越${i + 1}`, priority: "bigup", rowIndex: i + 2 }),
+      ),
+    });
+    const msg = formatProgressMessage(hw);
+    expect(msg).toContain("繰越4");
+    expect(msg).not.toContain("ほか");
+    expect(msg).not.toContain("/bigup一覧");
+  });
 });
 
 // ---- findTasksBySubject ----
