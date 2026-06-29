@@ -21,6 +21,38 @@
 
 ---
 
+## 進行中: BigUp を動的ビュー化
+
+### 背景・方針
+
+現在 BigUp は毎朝 `carryOverUnfinishedTasks()` が「子供の宿題」シートに `priority=bigup` の行を大量に書き込んでいる（未完了マスト/normal/bonus/永続化/未スケジュール過去分/孤児救出の5系統）。これをやめ、**BigUp はシートに書かない動的ビュー**にする。
+
+**BigUp の新定義**
+
+- プール = `readTextbookParts()`（未完了パート全部）から以下を除外:
+  - 今日すでに割り当て済みのパート（今日のマスト/normal/bonus）
+  - サイクル型・毎日型（`isTextbookBoundDailyTask` = デイリーステップ・漢字の学習、および毎日タスク）
+- 選定 = **3件**。やり残し優先（解禁済み `releaseDate < today` で未着手）→ 足りなければ未来分からランダム補充。
+- 引き直し = **毎回ランダム**（コマンド/通知のたびに選び直す）。
+- 「他にもやったことないテキストをやろうぜ！」という“お誘い”として提示する。
+
+**完了の扱い**
+
+- BigUp 項目を完了したとき、その課題が「子供の宿題」シートに未完了行として存在すれば（未来マストの先取り等）**その行を完了**する → 幽霊マスト防止。
+- どの日付にも無ければ「もらったテキスト」を直接完了にし、ポイント付与する。
+- ポイントはパート本来の優先度から算出（note ハック廃止）。**元マストは普通タスク完了扱い（案1）**。normal→普通、bonus→努力目標。
+
+### 手順
+
+- [x] **Step 1**: `computeBigupSuggestions(spreadsheetId, count=3)` を `daily-homework.ts` に新設（プール算出＋やり残し優先＋ランダム選定、`HomeworkTask[]` で返す）
+- [x] **Step 2**: 表示を動的算出に切替（`getHomeworkForDate` はシートから bigup を読まない／`getTodayHomework` が `computeBigupSuggestions` を詰める。`formatMorningMessage`・`formatProgressMessage`・`/bigup一覧`・`chat.ts` が新ビューで動くことを確認）
+- [x] **Step 3**: 完了経路の対応（`completeTask` が `rowIndex=0` の動的BigUp を処理。同パートの未完了行を全て完了＝幽霊マスト防止、無ければ「もらったテキスト」のみ完了。ポイントは既存の `note` 抽出ロジックがそのまま機能。`bot.ts` は無変更で対応）
+- [x] **Step 4**: `carryOverUnfinishedTasks()` を `runDailyReset()` にリネーム＆簡素化（5系統の BIGUP 書き込みを削除。`scheduleNewlyReleasedTextbooks` と毎日タスク投入だけ残す）。`/bigup再構築` コマンドを削除。表示文言を新モデルに更新
+- [x] **Step 5**: テスト更新（旧 carryOver テストを削除し `runDailyReset`・`computeBigupSuggestions`・動的BigUp完了経路のテストを追加）
+- [x] **Step 6**: 動作確認（`vp check` 0エラー / `vp test` 131件パス。AI実API統合テスト1件のみ無関係に失敗）
+
+---
+
 ## 完了済み
 
 ### 基盤

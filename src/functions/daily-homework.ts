@@ -1,10 +1,25 @@
 import { appendSheet, readSheet, writeSheet } from "./spreadsheet.js";
-import { TEXTBOOK_BOUND_DAILY_KEYWORDS, formatLocalDate } from "./scheduler.js";
+import {
+  TEXTBOOK_BOUND_DAILY_KEYWORDS,
+  type TextbookRow,
+  formatLocalDate,
+  readTextbookParts,
+} from "./scheduler.js";
 
 // 「もらったテキスト」の親行がサイクル内で日割り配分されるパートかを判定する。
 // 1日分の完了で親を「完了」化すると、サイクル残り日分の配分が消える。
 function isTextbookBoundDailyTask(partName: string): boolean {
   return TEXTBOOK_BOUND_DAILY_KEYWORDS.some((kw) => partName.includes(kw));
+}
+
+// Fisher–Yates シャッフル（BigUp の提案をランダムに選ぶため）
+function shuffle<T>(arr: T[]): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
 }
 
 const HOMEWORK_SHEET = "子供の宿題";
@@ -38,7 +53,6 @@ export async function getHomeworkForDate(
   const must: HomeworkTask[] = [];
   const normal: HomeworkTask[] = [];
   const bonus: HomeworkTask[] = [];
-  const bigup: HomeworkTask[] = [];
 
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i];
@@ -54,19 +68,77 @@ export async function getHomeworkForDate(
       status: r[6] ?? "未着手",
       note: r[8] ?? "",
     };
+    // BigUp は動的ビュー（computeBigupSuggestions）で算出するためシートからは読まない。
+    // 過去に書かれた bigup 行が残っていても無視する。
     if (task.priority === "must") must.push(task);
     else if (task.priority === "normal") normal.push(task);
-    else if (task.priority === "bigup") bigup.push(task);
-    else bonus.push(task);
+    else if (task.priority === "bonus") bonus.push(task);
   }
 
-  return { date, must, normal, bonus, bigup };
+  // bigup は動的算出に置き換わるため、シート由来は常に空とする
+  return { date, must, normal, bonus, bigup: [] };
 }
 
-/** 今日の宿題を取得 */
+/** 今日の宿題を取得（BigUp は動的提案を詰める） */
 export async function getTodayHomework(spreadsheetId: string): Promise<DailyHomework> {
   const today = formatLocalDate(new Date());
-  return getHomeworkForDate(spreadsheetId, today);
+  const homework = await getHomeworkForDate(spreadsheetId, today);
+  homework.bigup = await computeBigupSuggestions(spreadsheetId);
+  return homework;
+}
+
+/**
+ * BigUp の提案リストを動的に算出する（シートには書き込まない）。
+ *
+ * 「もらったテキスト」の未完了パートから、今日すでに割り当て済みのもの・
+ * サイクル型/毎日型を除外し、やり残し（解禁済み）優先で count 件をランダムに選ぶ。
+ * 呼ぶたびに選び直すため、提案は毎回変わる。
+ *
+ * 返り値の rowIndex は 0（シート行を持たない動的タスクの目印）。
+ * note にはパート本来の優先度を `BIGUP(元normal|bonus)` 形式で埋め、
+ * 既存の表示・ポイント抽出ロジックと互換にする（元must は普通タスク扱い=元normal）。
+ */
+export async function computeBigupSuggestions(
+  spreadsheetId: string,
+  count = 3,
+): Promise<HomeworkTask[]> {
+  const todayStr = formatLocalDate(new Date());
+
+  // 今日すでに割り当て済みのパート（マスト/normal/bonus）は提案対象から除外
+  const todayHomework = await getHomeworkForDate(spreadsheetId, todayStr);
+  const scheduledTodayKeys = new Set(
+    [...todayHomework.must, ...todayHomework.normal, ...todayHomework.bonus].map(
+      (t) => `${t.textbookId}::${t.partName}`,
+    ),
+  );
+
+  // 未完了パート（完了済みは readTextbookParts が除外済み）からプールを作る
+  const parts = await readTextbookParts(spreadsheetId);
+  const pool = parts.filter((p) => {
+    if (!p.textbookId || !p.partName) return false;
+    if (isTextbookBoundDailyTask(p.partName)) return false; // サイクル型/毎日型は対象外
+    if (scheduledTodayKeys.has(`${p.textbookId}::${p.partName}`)) return false;
+    return true;
+  });
+
+  // やり残し（解禁済み: releaseDate < today）優先 → 残り（未来分・解禁日未定）から補充
+  const isLeftover = (p: TextbookRow) => Boolean(p.releaseDate && p.releaseDate < todayStr);
+  const ordered = [
+    ...shuffle(pool.filter(isLeftover)),
+    ...shuffle(pool.filter((p) => !isLeftover(p))),
+  ];
+
+  return ordered.slice(0, count).map((p) => ({
+    rowIndex: 0,
+    date: todayStr,
+    subject: p.subject,
+    textbookId: p.textbookId,
+    partName: p.partName,
+    estimatedMinutes: p.estimatedMinutes,
+    priority: "bigup" as const,
+    status: "未着手",
+    note: `BIGUP(元${p.priority === "bonus" ? "bonus" : "normal"})`,
+  }));
 }
 
 /**
@@ -105,10 +177,11 @@ export async function getWeekHomework(spreadsheetId: string, days = 7): Promise<
       status: r[6] ?? "未着手",
       note: r[8] ?? "",
     };
+    // BigUp は動的ビュー（computeBigupSuggestions）で扱うためシートからは読まない。
+    // 週表示はスケジュール済みタスクの一覧なので bigup は常に空のまま。
     if (task.priority === "must") day.must.push(task);
     else if (task.priority === "normal") day.normal.push(task);
-    else if (task.priority === "bigup") day.bigup.push(task);
-    else day.bonus.push(task);
+    else if (task.priority === "bonus") day.bonus.push(task);
   }
 
   return targetDates.map((date) => byDate.get(date)!);
@@ -124,15 +197,31 @@ export async function completeTask(
 ): Promise<void> {
   const now = new Date().toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" });
 
-  // 「子供の宿題」シートを完了に
-  if (note) {
-    await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${task.rowIndex}:I${task.rowIndex}`, [
-      ["完了", now, note],
-    ]);
+  // 完了対象の「子供の宿題」行を決める。
+  // 通常タスクは自身の行（rowIndex）。動的BigUp（rowIndex=0, シート行なし）は
+  // 同じパートの未完了行をシート全体から探して完了する（未来マストの先取り等の
+  // 幽霊マスト防止）。該当行が無ければ「もらったテキスト」のみ完了にする。
+  let rowsToComplete: number[];
+  if (task.rowIndex > 0) {
+    rowsToComplete = [task.rowIndex];
   } else {
-    await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${task.rowIndex}:H${task.rowIndex}`, [
-      ["完了", now],
-    ]);
+    rowsToComplete = await findUnfinishedHomeworkRows(
+      spreadsheetId,
+      task.textbookId,
+      task.partName,
+    );
+  }
+
+  for (const rowIndex of rowsToComplete) {
+    if (note) {
+      await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${rowIndex}:I${rowIndex}`, [
+        ["完了", now, note],
+      ]);
+    } else {
+      await writeSheet(spreadsheetId, `${HOMEWORK_SHEET}!G${rowIndex}:H${rowIndex}`, [
+        ["完了", now],
+      ]);
+    }
   }
 
   // 「もらったテキスト」シートの該当行も完了に（A:テキスト番号, C:パート名, F:ステータス）
@@ -148,6 +237,24 @@ export async function completeTask(
       }
     }
   }
+}
+
+/** 同じ textbookId+partName の未完了行を「子供の宿題」シート全体から探す（1-indexed行番号） */
+async function findUnfinishedHomeworkRows(
+  spreadsheetId: string,
+  textbookId: string,
+  partName: string,
+): Promise<number[]> {
+  if (!textbookId || !partName) return [];
+  const rows = await readSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`);
+  const matched: number[] = [];
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    if (r[2] === textbookId && r[3] === partName && (r[6] ?? "") !== "完了") {
+      matched.push(i + 1);
+    }
+  }
+  return matched;
 }
 
 /** 科目名で未完了タスクをフィルタ */
@@ -226,208 +333,29 @@ export async function completeTaskEarly(spreadsheetId: string, task: HomeworkTas
   }
 }
 
-/** 前日の未完了タスクを繰り越す（must/normal/bonus いずれもBIGUP化） */
-export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<HomeworkTask[]> {
-  const today = new Date();
-  const yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = formatLocalDate(yesterday);
-  const todayStr = formatLocalDate(today);
-
-  const yesterdayHomework = await getHomeworkForDate(spreadsheetId, yesterdayStr);
+/**
+ * 日次リセット処理。
+ *
+ * BigUp（やり残し・先の課題）はシートに書かず `computeBigupSuggestions` で動的に
+ * 算出するようになったため、ここでは「その日に必要な実タスクの投入」だけを行う:
+ * - 昨日解禁されたテキストのスケジュール投入
+ * - 毎日タスク（テキスト無関係）の当日投入
+ */
+export async function runDailyReset(spreadsheetId: string): Promise<void> {
+  const todayStr = formatLocalDate(new Date());
   const todayHomework = await getHomeworkForDate(spreadsheetId, todayStr);
-  const todayKeys = new Set(
-    [
-      ...todayHomework.must,
-      ...todayHomework.normal,
-      ...todayHomework.bonus,
-      ...todayHomework.bigup,
-    ].map((t) => `${t.textbookId}::${t.partName}`),
-  );
-
-  const rows: string[][] = [];
-  const carried: HomeworkTask[] = [];
-
-  // must未完了 → 翌日にBIGUPとして繰越
-  const unfinishedMust = yesterdayHomework.must.filter((t) => t.status !== "完了");
-  for (const t of unfinishedMust) {
-    if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
-    rows.push([
-      `'${todayStr}`,
-      t.subject,
-      t.textbookId,
-      t.partName,
-      String(t.estimatedMinutes),
-      "bigup",
-      "未着手",
-      "",
-      "BIGUP(元must)",
-    ]);
-    carried.push(t);
-  }
-
-  // normal/bonus未完了 → BIGUPとして追加（既にBIGUPで存在する場合はスキップ）
-  const unfinishedNormalBonus = [
-    ...yesterdayHomework.normal.filter((t) => t.status !== "完了"),
-    ...yesterdayHomework.bonus.filter((t) => t.status !== "完了"),
-  ];
-  for (const t of unfinishedNormalBonus) {
-    if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
-    rows.push([
-      `'${todayStr}`,
-      t.subject,
-      t.textbookId,
-      t.partName,
-      String(t.estimatedMinutes),
-      "bigup",
-      "未着手",
-      "",
-      `BIGUP(元${t.priority})`,
-    ]);
-    carried.push(t);
-  }
-
-  // 前日以前の未完了BIGUPタスク → 今日の日付で再追加（永続化）
-  const unfinishedBigup = yesterdayHomework.bigup.filter((t) => t.status !== "完了");
-  for (const t of unfinishedBigup) {
-    if (todayKeys.has(`${t.textbookId}::${t.partName}`)) continue;
-    rows.push([
-      `'${todayStr}`,
-      t.subject,
-      t.textbookId,
-      t.partName,
-      String(t.estimatedMinutes),
-      "bigup",
-      "未着手",
-      "",
-      t.note ?? "BIGUP",
-    ]);
-    carried.push(t);
-  }
-
-  if (rows.length > 0) {
-    await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, rows);
-  }
 
   // 新テキストのタスク投入（昨日解禁されたテキスト）
-  const { scheduleNewlyReleasedTextbooks, readTextbookParts } = await import("./scheduler.js");
+  const { scheduleNewlyReleasedTextbooks } = await import("./scheduler.js");
   const newAssignments = await scheduleNewlyReleasedTextbooks(spreadsheetId);
   if (newAssignments.length > 0) {
     console.log(`📚 新テキスト ${newAssignments.length}件のタスクを投入しました`);
   }
 
-  // 未スケジュール過去分のBIGUP投入
-  // 「もらったテキスト」で解禁済み（releaseDate < 今日）かつ未完了で、
-  // 「子供の宿題」シートのどの日付にも投入されていないパートを今日のBIGUPとして拾う。
-  const allHomeworkRows = await readSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`);
-  const scheduledKeys = new Set<string>();
-  for (let i = 1; i < allHomeworkRows.length; i++) {
-    const r = allHomeworkRows[i];
-    if (r[2] && r[3]) scheduledKeys.add(`${r[2]}::${r[3]}`);
-  }
-  const allParts = await readTextbookParts(spreadsheetId);
-  const unscheduledRows: string[][] = [];
-  for (const part of allParts) {
-    // 解禁日不明 or 未来 → 対象外
-    if (!part.releaseDate || part.releaseDate >= todayStr) continue;
-    if (scheduledKeys.has(`${part.textbookId}::${part.partName}`)) continue;
-    // mustパートの未スケジュール過去分も普通タスク扱いとしてポイント付与（normalにマッピング）
-    const origPriority = part.priority === "bonus" ? "bonus" : "normal";
-    unscheduledRows.push([
-      `'${todayStr}`,
-      part.subject,
-      part.textbookId,
-      part.partName,
-      String(part.estimatedMinutes),
-      "bigup",
-      "未着手",
-      "",
-      `BIGUP(元${origPriority}, 未スケジュール)`,
-    ]);
-  }
-  if (unscheduledRows.length > 0) {
-    await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, unscheduledRows);
-    console.log(`📦 未スケジュール過去分 ${unscheduledRows.length}件をBIGUPとして投入しました`);
-  }
-
-  // 過去日付の未完了タスクを救出（昨日以前 / 既に bigup 連鎖が切れてしまった孤児）
-  // carryOver は本来「昨日のみ」を対象にするので、2日以上前の未完了は孤児として残ってしまう。
-  // ここでは 子供の宿題シート全体を見て、今日の行に未投入のものを BIGUP として今日に追加する。
-  const refreshedHomeworkRows = await readSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`);
-  const todayPartKeys = new Set<string>();
-  type PastTask = {
-    textbookId: string;
-    partName: string;
-    subject: string;
-    estimatedMinutes: number;
-    priority: string;
-    note: string;
-  };
-  const pastUnfinished: PastTask[] = [];
-  for (let i = 1; i < refreshedHomeworkRows.length; i++) {
-    const r = refreshedHomeworkRows[i];
-    if (!r[0] || !r[3]) continue;
-    const date = r[0];
-    const status = r[6] ?? "";
-    if (date === todayStr) {
-      const key = r[2] ? `${r[2]}::${r[3]}` : `daily::${r[3]}`;
-      todayPartKeys.add(key);
-    } else if (date < todayStr && status !== "完了") {
-      pastUnfinished.push({
-        textbookId: r[2] ?? "",
-        partName: r[3],
-        subject: r[1] ?? "",
-        estimatedMinutes: Number.parseInt(r[4], 10) || 0,
-        priority: r[5] ?? "normal",
-        note: r[8] ?? "",
-      });
-    }
-  }
-  // 同じ textbookId+partName が複数の過去日付に存在する場合は一度だけ拾う
-  const salvageMap = new Map<string, PastTask>();
-  for (const t of pastUnfinished) {
-    // 毎日タスク（textbookId空）は救出対象外 — 過去の毎日タスクを今日に再投入しない
-    if (!t.textbookId) continue;
-    const key = `${t.textbookId}::${t.partName}`;
-    if (todayPartKeys.has(key)) continue;
-    if (!salvageMap.has(key)) salvageMap.set(key, t);
-  }
-  const salvageRows: string[][] = [];
-  for (const t of salvageMap.values()) {
-    let origPriority: "normal" | "bonus";
-    if (t.priority === "bonus") origPriority = "bonus";
-    else if (t.priority === "bigup") {
-      const m = t.note.match(/元(normal|bonus)/);
-      origPriority = m?.[1] === "bonus" ? "bonus" : "normal";
-    } else {
-      origPriority = "normal"; // must, normal, その他 → normal
-    }
-    salvageRows.push([
-      `'${todayStr}`,
-      t.subject,
-      t.textbookId,
-      t.partName,
-      String(t.estimatedMinutes),
-      "bigup",
-      "未着手",
-      "",
-      `BIGUP(元${origPriority}, 救出)`,
-    ]);
-  }
-  if (salvageRows.length > 0) {
-    await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, salvageRows);
-    console.log(`🚑 過去の未完了 ${salvageRows.length}件を救出してBIGUPに追加しました`);
-  }
-
   // 毎日タスク（テキスト無関係）を今日分として投入
   const { DAILY_TASKS } = await import("./textbook-template.js");
   const todayTaskKeys = new Set(
-    [
-      ...todayHomework.must,
-      ...todayHomework.normal,
-      ...todayHomework.bonus,
-      ...todayHomework.bigup,
-    ].map((t) => t.partName),
+    [...todayHomework.must, ...todayHomework.normal, ...todayHomework.bonus].map((t) => t.partName),
   );
   const dailyRows: string[][] = [];
   for (const task of DAILY_TASKS) {
@@ -449,8 +377,6 @@ export async function carryOverUnfinishedTasks(spreadsheetId: string): Promise<H
     await appendSheet(spreadsheetId, `${HOMEWORK_SHEET}!A:I`, dailyRows);
     console.log(`📝 毎日タスク ${dailyRows.length}件を投入しました`);
   }
-
-  return carried;
 }
 
 // ---- メッセージフォーマット ----
@@ -541,7 +467,7 @@ export function formatMorningMessage(
 
   if (homework.bigup.length > 0) {
     lines.push("");
-    lines.push("🟣 やり残しBIGUP");
+    lines.push("🟣 BIGUP（他にもやってみる？）");
     for (const [subject, tasks] of groupBySubject(homework.bigup)) {
       lines.push(`  【${subject}】`);
       for (const t of tasks) {
@@ -600,7 +526,7 @@ export function formatProgressMessage(homework: DailyHomework): string {
 
   if (homework.bigup.length > 0) {
     lines.push("");
-    lines.push("🟣 やり残しBIGUP");
+    lines.push("🟣 BIGUP（他にもやってみる？）");
     // 多すぎるとDiscordの文字数制限を超えてクラッシュするので先頭4件まで表示
     const BIGUP_DISPLAY_LIMIT = 4;
     for (const t of homework.bigup.slice(0, BIGUP_DISPLAY_LIMIT)) lines.push(formatTask(t));

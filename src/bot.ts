@@ -13,7 +13,6 @@ import { ImageCheckPipeline } from "./ai/image-check.js";
 import type { ImageInput } from "./ai/interface.js";
 import {
   type HomeworkTask,
-  carryOverUnfinishedTasks,
   completeTask,
   completeTaskEarly,
   formatMorningMessage,
@@ -22,6 +21,7 @@ import {
   getTodayHomework,
   getUpcomingTasks,
   getWeekHomework,
+  runDailyReset,
 } from "./functions/daily-homework.js";
 import { matchTasksByName } from "./functions/match-tasks.js";
 import { createSwitchClient } from "./functions/nintendo-switch.js";
@@ -120,11 +120,7 @@ const pendingCheckCommand = new SlashCommandBuilder()
 
 const bigupListCommand = new SlashCommandBuilder()
   .setName("bigup一覧")
-  .setDescription("BIGUP（やり残し・繰越）タスクを一覧表示する");
-
-const bigupRebuildCommand = new SlashCommandBuilder()
-  .setName("bigup再構築")
-  .setDescription("【親専用】過去のやり残しを今日のBIGUPに集約し直す");
+  .setDescription("BIGUP（やり残し・先の課題）タスクを一覧表示する");
 
 const commands = [
   todayTaskCommand,
@@ -136,7 +132,6 @@ const commands = [
   taskSkipCommand,
   pendingCheckCommand,
   bigupListCommand,
-  bigupRebuildCommand,
   debugCommandDef,
 ];
 
@@ -235,9 +230,8 @@ export async function startBot(): Promise<void> {
 
       const tagFor = (note: string | undefined): string => {
         if (!note) return "";
-        if (note.includes("未スケジュール")) return "[過去のやり残し]";
-        if (note.includes("元bonus")) return "[努力目標→繰越]";
-        if (note.includes("元normal")) return "[普通→繰越]";
+        if (note.includes("元bonus")) return "[努力目標]";
+        if (note.includes("元normal")) return "[普通]";
         return "";
       };
       const ptFor = (note: string | undefined): number => {
@@ -253,7 +247,7 @@ export async function startBot(): Promise<void> {
       }
 
       const lines: string[] = [];
-      lines.push("🟣 BIGUP（やり残し・繰越）");
+      lines.push("🟣 BIGUP（やってないテキストもやろうぜ）");
       lines.push("━━━━━━━━━━━━━━");
 
       let totalMin = 0;
@@ -590,33 +584,6 @@ export async function startBot(): Promise<void> {
       }
       lines.push("`/タスク完了 [タスク名]` で完了にできます");
       await interaction.reply({ content: lines.join("\n"), ephemeral: true });
-      return;
-    }
-
-    if (interaction.commandName === "bigup再構築") {
-      if (!isParent(userId)) {
-        await interaction.reply({ content: "このコマンドは親専用だよ👊", ephemeral: true });
-        return;
-      }
-      await interaction.deferReply({ ephemeral: true });
-      const before = await getTodayHomework(spreadsheetId);
-      const beforeBigupCount = before.bigup.length;
-      try {
-        await carryOverUnfinishedTasks(spreadsheetId);
-      } catch (err) {
-        console.error("[bigup再構築] エラー:", err);
-        await interaction.editReply(`再構築でエラーが発生したぜ: ${(err as Error).message}`);
-        return;
-      }
-      const after = await getTodayHomework(spreadsheetId);
-      const added = after.bigup.length - beforeBigupCount;
-      const lines: string[] = [];
-      lines.push("🔧 BIGUP再構築 完了");
-      lines.push(`  追加: ${added}件 / 今日のBIGUP合計: ${after.bigup.length}件`);
-      if (after.bigup.length > 0) {
-        lines.push("\n`/bigup一覧` で内容を確認できるぜ👊");
-      }
-      await interaction.editReply(lines.join("\n"));
       return;
     }
 
@@ -1359,21 +1326,8 @@ function scheduleNotifications(
         const channel = await getChannel();
         if (!channel) return;
 
-        // 前日マスト未完了タスクを繰り越す
-        const carried = await carryOverUnfinishedTasks(spreadsheetId);
-        if (carried.length > 0) {
-          // 多すぎるとDiscordの文字数制限を超えてクラッシュするので先頭4件まで表示
-          const CARRY_DISPLAY_LIMIT = 4;
-          const names = carried
-            .slice(0, CARRY_DISPLAY_LIMIT)
-            .map((t) => `  🔴 ${t.subject} ${t.partName}`)
-            .join("\n");
-          const rest = carried.length - CARRY_DISPLAY_LIMIT;
-          const restLine = rest > 0 ? `\n  …ほか${rest}件` : "";
-          await channel.send(
-            `⚠️ 昨日やり残したマストがあるぜ、今日に追加したからな👊\n\n${names}${restLine}`,
-          );
-        }
+        // 日次リセット（新テキスト・毎日タスクの投入）。やり残しは BigUp として動的に提示される。
+        await runDailyReset(spreadsheetId);
 
         const homework = await getTodayHomework(spreadsheetId);
         const allTasks = [

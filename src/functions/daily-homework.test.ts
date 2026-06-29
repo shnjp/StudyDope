@@ -2,16 +2,17 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   type DailyHomework,
   type HomeworkTask,
-  carryOverUnfinishedTasks,
   completeTask,
   completeTaskEarly,
-  getUpcomingTasks,
+  computeBigupSuggestions,
   findTaskByPartName,
   findTasksBySubject,
   formatMorningMessage,
   formatProgressMessage,
   formatWeekMessage,
+  getUpcomingTasks,
   getWeekHomework,
+  runDailyReset,
 } from "./daily-homework.js";
 import * as spreadsheet from "./spreadsheet.js";
 
@@ -208,214 +209,125 @@ describe("findTaskByPartName", () => {
   });
 });
 
-// ---- carryOverUnfinishedTasks ----
+// ---- computeBigupSuggestions ----
 
-describe("carryOverUnfinishedTasks", () => {
-  const header = [
-    "予定日",
-    "科目",
-    "テキスト番号",
-    "パート名",
-    "見込み時間",
-    "優先度",
-    "ステータス",
-    "完了日時",
-    "備考",
-  ];
+const TEXTBOOK_HEADER = [
+  "テキスト番号",
+  "科目",
+  "パート名",
+  "見込み時間",
+  "優先度",
+  "ステータス",
+  "解禁日",
+];
+const HOMEWORK_HEADER = [
+  "予定日",
+  "科目",
+  "テキスト番号",
+  "パート名",
+  "見込み時間",
+  "優先度",
+  "ステータス",
+  "完了日時",
+  "備考",
+];
 
-  it("前日のマスト未完了タスクを当日にBIGUPとして繰り越す", async () => {
-    // 前日のデータ（マスト未完了1件、完了1件）
-    const yesterdayDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 1);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-    const todayDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+function relativeDate(offsetDays: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
+}
 
-    const sheetData = [
-      header,
-      [yesterdayDate, "算数", "510-05", "確認問題", "15", "must", "未着手", "", ""],
-      [
-        yesterdayDate,
-        "理科",
-        "510-06",
-        "デイリーステップ",
-        "10",
-        "must",
-        "完了",
-        "2026-03-22 20:00",
-        "",
-      ],
-      [todayDate, "国語", "510-07", "漢字の学習", "10", "must", "未着手", "", ""],
-    ];
+describe("computeBigupSuggestions", () => {
+  it("未完了パートからBigUp提案を返す（完了済み・サイクル型・今日割当済みは除外）", async () => {
+    const todayDate = relativeDate(0);
+    const pastDate = relativeDate(-5);
 
-    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
-    const appendMock = vi.spyOn(spreadsheet, "appendSheet").mockResolvedValue();
-
-    const result = await carryOverUnfinishedTasks("test-id");
-
-    expect(result).toHaveLength(1);
-    expect(result[0].partName).toBe("確認問題");
-    // 繰越分のappendSheetが呼ばれていることを確認（毎日タスク等の追加呼び出しもある）
-    expect(appendMock).toHaveBeenCalledWith("test-id", "子供の宿題!A:I", [
-      [`'${todayDate}`, "算数", "510-05", "確認問題", "15", "bigup", "未着手", "", "BIGUP(元must)"],
-    ]);
-
-    readMock.mockRestore();
-    appendMock.mockRestore();
-  });
-
-  it("前日マスト全完了なら繰越なし", async () => {
-    const yesterdayDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 1);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-
-    const sheetData = [
-      header,
-      [yesterdayDate, "算数", "510-05", "確認問題", "15", "must", "完了", "2026-03-22 18:00", ""],
-    ];
-
-    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
-    const appendMock = vi.spyOn(spreadsheet, "appendSheet").mockResolvedValue();
-
-    const result = await carryOverUnfinishedTasks("test-id");
-
-    // 繰越タスクなし（毎日タスク等のappendは呼ばれる可能性あり）
-    expect(result).toHaveLength(0);
-
-    readMock.mockRestore();
-    appendMock.mockRestore();
-  });
-
-  it("もらったテキストの未スケジュール過去分をBIGUPとして投入する", async () => {
-    const yesterdayDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 1);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-    const todayDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    const pastDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 5);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-    const futureDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() + 3);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-
-    // 子供の宿題: 既存はからっぽ
-    const homeworkRows = [header];
-    // もらったテキスト: A:textbookId, B:科目, C:partName, D:時間, E:優先度, F:ステータス, G:解禁日
-    const textbookRows = [
-      ["テキスト番号", "科目", "パート名", "見込み時間", "優先度", "ステータス", "解禁日"],
-      ["510-01", "算数", "やり残し問題", "20", "normal", "未着手", pastDate], // 投入対象
-      ["520-02", "国語", "完了済み", "10", "normal", "完了", pastDate], // 完了済み → 対象外
-      ["530-03", "理科", "未来解禁", "15", "normal", "未着手", futureDate], // 未来 → 対象外
-      ["540-04", "社会", "解禁日なし", "10", "normal", "未着手", ""], // 解禁日なし → 対象外
-    ];
-
-    const readMock = vi.spyOn(spreadsheet, "readSheet").mockImplementation(async (_id, range) => {
-      if (range.startsWith("もらったテキスト")) return textbookRows;
-      // 子供の宿題（複数回呼ばれる）
-      return homeworkRows;
-    });
-    const appendMock = vi.spyOn(spreadsheet, "appendSheet").mockResolvedValue();
-
-    await carryOverUnfinishedTasks("test-id");
-
-    // 未スケジュール過去分のBIGUP投入が呼ばれる（解禁済み&未完了&未投入の1件のみ）
-    const bigupCall = appendMock.mock.calls.find(
-      (call) =>
-        Array.isArray(call[2]) &&
-        (call[2] as string[][]).some((r) =>
-          typeof r[8] === "string" ? r[8].includes("未スケジュール") : false,
-        ),
-    );
-    expect(bigupCall).toBeDefined();
-    const rows = bigupCall![2] as string[][];
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).toEqual([
-      `'${todayDate}`,
-      "算数",
-      "510-01",
-      "やり残し問題",
-      "20",
-      "bigup",
-      "未着手",
-      "",
-      "BIGUP(元normal, 未スケジュール)",
-    ]);
-    // yesterdayDate変数がunused警告を回避するために参照
-    expect(yesterdayDate).toBeTruthy();
-
-    readMock.mockRestore();
-    appendMock.mockRestore();
-  });
-
-  it("既に子供の宿題に投入済みのパートはBIGUP化しない", async () => {
-    const todayDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    const pastDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 5);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-
-    // 子供の宿題に既に同じパートが投入済み（未来日付）
+    // 子供の宿題: 今日「確認問題」がマストとして割当済み
     const homeworkRows = [
-      header,
-      ["2099-12-31", "算数", "510-01", "やり残し問題", "20", "normal", "未着手", "", ""],
+      HOMEWORK_HEADER,
+      [todayDate, "算数", "510-05", "確認問題", "15", "must", "未着手", "", ""],
     ];
+    // もらったテキスト（readTextbookParts は完了済みを除外する）
     const textbookRows = [
-      ["テキスト番号", "科目", "パート名", "見込み時間", "優先度", "ステータス", "解禁日"],
-      ["510-01", "算数", "やり残し問題", "20", "normal", "未着手", pastDate],
+      TEXTBOOK_HEADER,
+      ["510-05", "算数", "確認問題", "15", "must", "未着手", pastDate], // 今日割当済み → 除外
+      ["510-06", "理科", "デイリーステップ", "10", "must", "未着手", pastDate], // サイクル型 → 除外
+      ["510-07", "国語", "やり残し問題", "20", "normal", "未着手", pastDate], // 対象（やり残し）
     ];
 
     const readMock = vi.spyOn(spreadsheet, "readSheet").mockImplementation(async (_id, range) => {
       if (range.startsWith("もらったテキスト")) return textbookRows;
       return homeworkRows;
     });
-    const appendMock = vi.spyOn(spreadsheet, "appendSheet").mockResolvedValue();
 
-    await carryOverUnfinishedTasks("test-id");
+    const suggestions = await computeBigupSuggestions("test-id");
 
-    // BIGUP(...未スケジュール)のappendSheet呼び出しが無いことを確認
-    const bigupCall = appendMock.mock.calls.find(
-      (call) =>
-        Array.isArray(call[2]) &&
-        (call[2] as string[][]).some((r) =>
-          typeof r[8] === "string" ? r[8].includes("未スケジュール") : false,
-        ),
-    );
-    expect(bigupCall).toBeUndefined();
+    expect(suggestions.map((t) => t.partName)).toEqual(["やり残し問題"]);
+    const t = suggestions[0];
+    expect(t.priority).toBe("bigup");
+    expect(t.rowIndex).toBe(0);
+    expect(t.note).toBe("BIGUP(元normal)");
+
+    readMock.mockRestore();
+  });
+
+  it("やり残し（解禁済み）を未来分より優先して選ぶ", async () => {
+    const todayDate = relativeDate(0);
+    const pastDate = relativeDate(-3);
+    const futureDate = relativeDate(5);
+
+    const homeworkRows = [HOMEWORK_HEADER];
+    const textbookRows = [
+      TEXTBOOK_HEADER,
+      ["510-01", "算数", "やり残しA", "20", "normal", "未着手", pastDate], // 解禁済み
+      ["520-01", "国語", "未来B", "20", "normal", "未着手", futureDate], // 未来
+      ["530-01", "理科", "未来C", "20", "bonus", "未着手", futureDate], // 未来
+    ];
+
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockImplementation(async (_id, range) => {
+      if (range.startsWith("もらったテキスト")) return textbookRows;
+      return homeworkRows;
+    });
+
+    // 2件だけ取得 → やり残しが必ず含まれる
+    const suggestions = await computeBigupSuggestions("test-id", 2);
+
+    expect(suggestions).toHaveLength(2);
+    expect(suggestions.map((t) => t.partName)).toContain("やり残しA");
     expect(todayDate).toBeTruthy();
 
     readMock.mockRestore();
-    appendMock.mockRestore();
   });
 
-  it("過去日付の未完了タスク（孤児）をBIGUPとして救出する", async () => {
-    const todayDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    const oldDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 5);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-
-    // 5日前の未完了normal、5日前の未完了bonus、今日の宿題なし
-    const homeworkRows = [
-      header,
-      [oldDate, "算数", "510-01", "孤児normal", "20", "normal", "未着手", "", ""],
-      [oldDate, "理科", "510-02", "孤児bonus", "30", "bonus", "未着手", "", ""],
-      [oldDate, "国語", "510-03", "孤児完了", "10", "normal", "完了", "...", ""],
-    ];
-    // もらったテキストは空（未スケジュール過去分のテストとは別）
+  it("元bonusパートはnoteにBIGUP(元bonus)を持つ", async () => {
+    const pastDate = relativeDate(-2);
+    const homeworkRows = [HOMEWORK_HEADER];
     const textbookRows = [
-      ["テキスト番号", "科目", "パート名", "見込み時間", "優先度", "ステータス", "解禁日"],
+      TEXTBOOK_HEADER,
+      ["540-01", "社会", "発展編", "20", "bonus", "未着手", pastDate],
     ];
+
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockImplementation(async (_id, range) => {
+      if (range.startsWith("もらったテキスト")) return textbookRows;
+      return homeworkRows;
+    });
+
+    const suggestions = await computeBigupSuggestions("test-id");
+    expect(suggestions[0].note).toBe("BIGUP(元bonus)");
+
+    readMock.mockRestore();
+  });
+});
+
+// ---- runDailyReset ----
+
+describe("runDailyReset", () => {
+  it("毎日タスク（未投入分）を当日に投入する", async () => {
+    const todayDate = relativeDate(0);
+    // 子供の宿題は空、もらったテキストに昨日解禁分なし → 新テキスト投入はスキップ
+    const homeworkRows = [HOMEWORK_HEADER];
+    const textbookRows = [TEXTBOOK_HEADER];
 
     const readMock = vi.spyOn(spreadsheet, "readSheet").mockImplementation(async (_id, range) => {
       if (range.startsWith("もらったテキスト")) return textbookRows;
@@ -423,62 +335,31 @@ describe("carryOverUnfinishedTasks", () => {
     });
     const appendMock = vi.spyOn(spreadsheet, "appendSheet").mockResolvedValue();
 
-    await carryOverUnfinishedTasks("test-id");
+    await runDailyReset("test-id");
 
-    // 救出BIGUP行が含まれるappendSheet呼び出し
-    const salvageCall = appendMock.mock.calls.find(
+    // 毎日タスク（基礎力トレーニング・言葉ナビ）が投入される
+    const dailyCall = appendMock.mock.calls.find(
       (call) =>
         Array.isArray(call[2]) &&
-        (call[2] as string[][]).some((r) =>
-          typeof r[8] === "string" ? r[8].includes("救出") : false,
-        ),
+        (call[2] as string[][]).some((r) => r[3] === "基礎力トレーニング"),
     );
-    expect(salvageCall).toBeDefined();
-    const rows = salvageCall![2] as string[][];
-    expect(rows).toHaveLength(2); // 完了済みは除外、孤児normal+孤児bonusの2件
-    expect(rows.find((r) => r[3] === "孤児normal")).toEqual([
-      `'${todayDate}`,
-      "算数",
-      "510-01",
-      "孤児normal",
-      "20",
-      "bigup",
-      "未着手",
-      "",
-      "BIGUP(元normal, 救出)",
-    ]);
-    expect(rows.find((r) => r[3] === "孤児bonus")).toEqual([
-      `'${todayDate}`,
-      "理科",
-      "510-02",
-      "孤児bonus",
-      "30",
-      "bigup",
-      "未着手",
-      "",
-      "BIGUP(元bonus, 救出)",
-    ]);
+    expect(dailyCall).toBeDefined();
+    const rows = dailyCall![2] as string[][];
+    expect(rows.map((r) => r[3])).toEqual(["基礎力トレーニング", "言葉ナビ"]);
+    expect(rows[0][0]).toBe(`'${todayDate}`);
 
     readMock.mockRestore();
     appendMock.mockRestore();
   });
 
-  it("過去未完了でも今日に既にあるタスクは救出しない", async () => {
-    const todayDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    const oldDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 3);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-
+  it("毎日タスクが既に投入済みなら追加しない", async () => {
+    const todayDate = relativeDate(0);
     const homeworkRows = [
-      header,
-      [oldDate, "算数", "510-01", "重複タスク", "20", "normal", "未着手", "", ""],
-      [todayDate, "算数", "510-01", "重複タスク", "20", "bigup", "未着手", "", "BIGUP(元normal)"],
+      HOMEWORK_HEADER,
+      [todayDate, "算数", "", "基礎力トレーニング", "10", "must", "未着手", "", ""],
+      [todayDate, "国語", "", "言葉ナビ", "5", "must", "未着手", "", ""],
     ];
-    const textbookRows = [
-      ["テキスト番号", "科目", "パート名", "見込み時間", "優先度", "ステータス", "解禁日"],
-    ];
+    const textbookRows = [TEXTBOOK_HEADER];
 
     const readMock = vi.spyOn(spreadsheet, "readSheet").mockImplementation(async (_id, range) => {
       if (range.startsWith("もらったテキスト")) return textbookRows;
@@ -486,43 +367,14 @@ describe("carryOverUnfinishedTasks", () => {
     });
     const appendMock = vi.spyOn(spreadsheet, "appendSheet").mockResolvedValue();
 
-    await carryOverUnfinishedTasks("test-id");
+    await runDailyReset("test-id");
 
-    // 救出BIGUP行のappendSheet呼び出しが無い
-    const salvageCall = appendMock.mock.calls.find(
+    const dailyCall = appendMock.mock.calls.find(
       (call) =>
         Array.isArray(call[2]) &&
-        (call[2] as string[][]).some((r) =>
-          typeof r[8] === "string" ? r[8].includes("救出") : false,
-        ),
+        (call[2] as string[][]).some((r) => r[3] === "基礎力トレーニング"),
     );
-    expect(salvageCall).toBeUndefined();
-
-    readMock.mockRestore();
-    appendMock.mockRestore();
-  });
-
-  it("当日に同じタスクが既にある場合は重複追加しない", async () => {
-    const yesterdayDate = (() => {
-      const d = new Date();
-      d.setDate(d.getDate() - 1);
-      return d.toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-    })();
-    const todayDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" });
-
-    const sheetData = [
-      header,
-      [yesterdayDate, "算数", "510-05", "確認問題", "15", "must", "未着手", "", ""],
-      [todayDate, "算数", "510-05", "確認問題", "15", "must", "未着手", "", ""],
-    ];
-
-    const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
-    const appendMock = vi.spyOn(spreadsheet, "appendSheet").mockResolvedValue();
-
-    const result = await carryOverUnfinishedTasks("test-id");
-
-    // 重複タスクなので繰越なし
-    expect(result).toHaveLength(0);
+    expect(dailyCall).toBeUndefined();
 
     readMock.mockRestore();
     appendMock.mockRestore();
@@ -625,6 +477,84 @@ describe("completeTask", () => {
       String(c[1]).startsWith("もらったテキスト"),
     );
     expect(textbookCalls).toHaveLength(0);
+
+    readMock.mockRestore();
+    writeMock.mockRestore();
+  });
+
+  it("動的BigUp（rowIndex=0）は同パートの未完了行を探して完了する", async () => {
+    // 子供の宿題に未来マストとして同パートが存在 → その行を完了（幽霊マスト防止）
+    const homeworkRows = [
+      HOMEWORK_HEADER,
+      ["2099-12-31", "理科", "530-10", "確認問題", "20", "must", "未着手", "", ""],
+    ];
+    const textbookRows = [
+      textbookHeader,
+      ["530-10", "理科", "確認問題", "20", "must", "未着手", "2026-04-29"],
+    ];
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockImplementation(async (_id, range) => {
+      if (String(range).startsWith("もらったテキスト")) return textbookRows;
+      return homeworkRows;
+    });
+    const writeMock = vi.spyOn(spreadsheet, "writeSheet").mockResolvedValue();
+
+    await completeTask("test-id", {
+      rowIndex: 0,
+      date: "2026-05-10",
+      subject: "理科",
+      textbookId: "530-10",
+      partName: "確認問題",
+      estimatedMinutes: 20,
+      priority: "bigup",
+      status: "未着手",
+      note: "BIGUP(元normal)",
+    });
+
+    // 該当未完了行（2行目=rowIndex 2）が完了化される
+    const homeworkWrite = writeMock.mock.calls.find((c) => String(c[1]).includes("子供の宿題!G2"));
+    expect(homeworkWrite).toBeDefined();
+    // もらったテキストも完了化される
+    const textbookWrite = writeMock.mock.calls.find((c) =>
+      String(c[1]).startsWith("もらったテキスト"),
+    );
+    expect(textbookWrite).toBeDefined();
+
+    readMock.mockRestore();
+    writeMock.mockRestore();
+  });
+
+  it("動的BigUp（rowIndex=0）で該当行が無ければもらったテキストのみ完了する", async () => {
+    const homeworkRows = [HOMEWORK_HEADER]; // 子供の宿題に該当行なし
+    const textbookRows = [
+      textbookHeader,
+      ["530-11", "理科", "発展問題", "20", "bonus", "未着手", "2026-04-29"],
+    ];
+    const readMock = vi.spyOn(spreadsheet, "readSheet").mockImplementation(async (_id, range) => {
+      if (String(range).startsWith("もらったテキスト")) return textbookRows;
+      return homeworkRows;
+    });
+    const writeMock = vi.spyOn(spreadsheet, "writeSheet").mockResolvedValue();
+
+    await completeTask("test-id", {
+      rowIndex: 0,
+      date: "2026-05-10",
+      subject: "理科",
+      textbookId: "530-11",
+      partName: "発展問題",
+      estimatedMinutes: 20,
+      priority: "bigup",
+      status: "未着手",
+      note: "BIGUP(元bonus)",
+    });
+
+    // 子供の宿題への書き込みは無い
+    const homeworkWrite = writeMock.mock.calls.find((c) => String(c[1]).startsWith("子供の宿題"));
+    expect(homeworkWrite).toBeUndefined();
+    // もらったテキストのF列が完了化される
+    const textbookWrite = writeMock.mock.calls.find((c) =>
+      String(c[1]).startsWith("もらったテキスト"),
+    );
+    expect(textbookWrite).toBeDefined();
 
     readMock.mockRestore();
     writeMock.mockRestore();
@@ -825,13 +755,14 @@ describe("getWeekHomework", () => {
     readMock.mockRestore();
   });
 
-  it("優先度ごとにmust/normal/bonus/bigupへ振り分ける", async () => {
+  it("優先度ごとにmust/normal/bonusへ振り分ける（bigupはシートから読まない）", async () => {
     const sheetData = [
       header,
       [dateFromToday(0), "算数", "510-05", "マスト課題", "15", "must", "未着手", "", ""],
       [dateFromToday(0), "理科", "510-06", "普通課題", "10", "normal", "未着手", "", ""],
       [dateFromToday(0), "社会", "510-07", "努力課題", "10", "bonus", "未着手", "", ""],
-      [dateFromToday(0), "国語", "510-08", "繰越課題", "10", "bigup", "未着手", "", ""],
+      // 旧データの bigup 行は無視される（動的ビューで扱うため）
+      [dateFromToday(0), "国語", "510-08", "旧BIGUP行", "10", "bigup", "未着手", "", ""],
     ];
 
     const readMock = vi.spyOn(spreadsheet, "readSheet").mockResolvedValue(sheetData);
@@ -841,7 +772,7 @@ describe("getWeekHomework", () => {
     expect(result[0].must[0].partName).toBe("マスト課題");
     expect(result[0].normal[0].partName).toBe("普通課題");
     expect(result[0].bonus[0].partName).toBe("努力課題");
-    expect(result[0].bigup[0].partName).toBe("繰越課題");
+    expect(result[0].bigup).toHaveLength(0);
 
     readMock.mockRestore();
   });
