@@ -17,8 +17,10 @@ import {
   completeTaskEarly,
   formatMorningMessage,
   formatProgressMessage,
+  formatTaskName,
   formatWeekMessage,
   getTodayHomework,
+  taskTextbookSuffix,
   getUpcomingTasks,
   getWeekHomework,
   runDailyReset,
@@ -276,7 +278,9 @@ export async function startBot(): Promise<void> {
           const pt = ptFor(t.note);
           const tag = tagFor(t.note);
           const tagPart = tag ? ` ${tag}` : "";
-          lines.push(`  ・${t.partName} (${t.estimatedMinutes}分) → ${pt}pt${tagPart}`);
+          lines.push(
+            `  ・${t.partName}${taskTextbookSuffix(t)} (${t.estimatedMinutes}分) → ${pt}pt${tagPart}`,
+          );
           totalMin += t.estimatedMinutes;
           totalPt += pt;
         }
@@ -443,7 +447,7 @@ export async function startBot(): Promise<void> {
       );
       if (idx >= 0) pendingJudgments.splice(idx, 1);
 
-      await interaction.editReply(`✅ ${target.subject} ${target.partName} を完了にしました`);
+      await interaction.editReply(`✅ ${formatTaskName(target)} を完了にしました`);
       return;
     }
 
@@ -571,9 +575,7 @@ export async function startBot(): Promise<void> {
       const rewards = rewardResults.map((r) => `+${r.points}pt (${r.type})`);
 
       const rewardMsg = rewards.length > 0 ? `\nポイント付与: ${rewards.join(", ")}` : "";
-      await interaction.editReply(
-        `⏭️ ${target.subject} ${target.partName} をスキップしました${rewardMsg}`,
-      );
+      await interaction.editReply(`⏭️ ${formatTaskName(target)} をスキップしました${rewardMsg}`);
       return;
     }
 
@@ -778,7 +780,7 @@ export async function startBot(): Promise<void> {
     const parsed = await analyzer.parseHomeworkReport(text, remainingNames);
 
     if (parsed.unclear) {
-      const remainingList = remaining.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
+      const remainingList = remaining.map((t) => `  ⬜ ${formatTaskName(t)}`).join("\n");
       await message.reply(
         `写真受け取ったぜ📸\nどの科目の写真か教えてくれ👇\n${isEarlyCompletion ? "先取りできるタスク" : "今日残ってるの"}はこれだぜ:\n\n${remainingList}`,
       );
@@ -833,10 +835,10 @@ export async function startBot(): Promise<void> {
       const first = toComplete[0];
       const rest = toComplete.slice(1);
       toComplete = [first];
-      const restList = rest.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
+      const restList = rest.map((t) => `  ⬜ ${formatTaskName(t)}`).join("\n");
       // 完了処理後にメッセージを追加で送る
       await message.reply(
-        `写真受け取ったぜ📸 まず **${first.subject} ${first.partName}** をチェックするぜ！\n\n残りは1個ずつ写真を送ってくれよな👇\n${restList}`,
+        `写真受け取ったぜ📸 まず **${formatTaskName(first)}** をチェックするぜ！\n\n残りは1個ずつ写真を送ってくれよな👇\n${restList}`,
       );
     } else {
       await message.reply("写真受け取ったぜ📸 チェック中...");
@@ -911,7 +913,7 @@ export async function startBot(): Promise<void> {
       "░".repeat(10 - Math.round((mustDone / Math.max(mustTotal, 1)) * 10));
 
     // キャラクター応答を生成
-    const completedNames = toComplete.map((t) => `${t.subject} ${t.partName}`).join(", ");
+    const completedNames = toComplete.map((t) => formatTaskName(t)).join(", ");
     let characterLine: string;
     try {
       const earlyNote = isEarlyCompletion ? "（先取りで予定日より前に完了！）" : "";
@@ -932,7 +934,7 @@ export async function startBot(): Promise<void> {
       lines.push("");
     }
     const dateNote = isEarlyCompletion ? ` (予定: ${toComplete[0].date})` : "";
-    lines.push(`${toComplete[0].subject} ${toComplete[0].partName}${dateNote} ── CONFIRMED！💪`);
+    lines.push(`${formatTaskName(toComplete[0])}${dateNote} ── CONFIRMED！💪`);
 
     if (errorTasks.length > 0) {
       lines.push("");
@@ -1043,7 +1045,7 @@ export async function startBot(): Promise<void> {
       const { rewards } = await applyCompletionAndRewards(toComplete, isEarlyCompletion);
       lines.push(isEarlyCompletion ? "🚀 先取りで完了にしたぜ！" : "完了にしといたぜ💪");
       for (const t of toComplete) {
-        lines.push(`  ✅ ${t.subject} ${t.partName}`);
+        lines.push(`  ✅ ${formatTaskName(t)}`);
       }
       if (rewards.length > 0) {
         const lastBalance = rewards[rewards.length - 1].newBalance;
@@ -1294,7 +1296,7 @@ async function processOfflineMessages(
       const parsed = await analyzer.parseHomeworkReport(text, remainingNames);
 
       if (parsed.unclear) {
-        const remainingList = remaining.map((t) => `  ⬜ ${t.subject} ${t.partName}`).join("\n");
+        const remainingList = remaining.map((t) => `  ⬜ ${formatTaskName(t)}`).join("\n");
         await msg.reply(
           `さっきの写真見たぜ📸 でもどの科目か教えてくれ👇\n${isEarlyCompletion ? "先取りできるタスク" : "残ってるの"}はこれだ:\n\n${remainingList}`,
         );
@@ -1346,7 +1348,7 @@ async function processOfflineMessages(
         } else {
           await completeTask(spreadsheetId, task);
         }
-        completedNames.push(`${task.subject} ${task.partName}`);
+        completedNames.push(formatTaskName(task));
       }
 
       // ポイント付与
@@ -1516,7 +1518,7 @@ function scheduleNotifications(
           "⏳ 残りミッション",
         ];
         for (const t of remainingMust) {
-          lines.push(`  🔴 ${t.subject} ${t.partName} (${t.estimatedMinutes}分)`);
+          lines.push(`  🔴 ${formatTaskName(t)} (${t.estimatedMinutes}分)`);
         }
         lines.push("");
         lines.push(`残り約${totalMin}分、まだ間に合う。ラストスパートかけろ👊`);

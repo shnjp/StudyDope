@@ -395,6 +395,20 @@ function progressBar(done: number, total: number): string {
   return "█".repeat(filled) + "░".repeat(10 - filled);
 }
 
+/** タスク名の末尾に付けるテキスト番号サフィックス（番号がなければ空文字） */
+export function taskTextbookSuffix(task: { textbookId: string }): string {
+  return task.textbookId ? ` [${task.textbookId}]` : "";
+}
+
+/** タスクの統一表示名: "科目 パート名 [テキスト番号]"（番号がなければ省略） */
+export function formatTaskName(task: {
+  subject: string;
+  partName: string;
+  textbookId: string;
+}): string {
+  return `${task.subject} ${task.partName}${taskTextbookSuffix(task)}`;
+}
+
 export type UnfinishedTextbook = {
   textbookId: string;
   subject: string;
@@ -415,7 +429,7 @@ export function formatMorningMessage(
       lines.push("💰 やってないやつ片付けてポイントゲットするチャンスだぜ👇");
       const shown = unfinishedTextbooks.slice(0, 10);
       for (const t of shown) {
-        lines.push(`  ⬜ ${t.subject} ${t.partName} (${t.estimatedMinutes}分)`);
+        lines.push(`  ⬜ ${formatTaskName(t)} (${t.estimatedMinutes}分)`);
       }
       if (unfinishedTextbooks.length > 10) {
         lines.push(`  ...他 ${unfinishedTextbooks.length - 10}件`);
@@ -438,7 +452,7 @@ export function formatMorningMessage(
     for (const [subject, tasks] of groupBySubject(homework.must)) {
       lines.push(`  【${subject}】`);
       for (const t of tasks) {
-        lines.push(`    ・${t.partName} (${t.estimatedMinutes}分)`);
+        lines.push(`    ・${t.partName}${taskTextbookSuffix(t)} (${t.estimatedMinutes}分)`);
       }
     }
   }
@@ -449,7 +463,7 @@ export function formatMorningMessage(
     for (const [subject, tasks] of groupBySubject(homework.normal)) {
       lines.push(`  【${subject}】`);
       for (const t of tasks) {
-        lines.push(`    ・${t.partName} (${t.estimatedMinutes}分)`);
+        lines.push(`    ・${t.partName}${taskTextbookSuffix(t)} (${t.estimatedMinutes}分)`);
       }
     }
   }
@@ -460,7 +474,7 @@ export function formatMorningMessage(
     for (const [subject, tasks] of groupBySubject(homework.bonus)) {
       lines.push(`  【${subject}】`);
       for (const t of tasks) {
-        lines.push(`    ・${t.partName} (${t.estimatedMinutes}分)`);
+        lines.push(`    ・${t.partName}${taskTextbookSuffix(t)} (${t.estimatedMinutes}分)`);
       }
     }
   }
@@ -471,7 +485,7 @@ export function formatMorningMessage(
     for (const [subject, tasks] of groupBySubject(homework.bigup)) {
       lines.push(`  【${subject}】`);
       for (const t of tasks) {
-        lines.push(`    ・${t.partName} (${t.estimatedMinutes}分)`);
+        lines.push(`    ・${t.partName}${taskTextbookSuffix(t)} (${t.estimatedMinutes}分)`);
       }
     }
   }
@@ -503,8 +517,8 @@ export function formatProgressMessage(homework: DailyHomework): string {
 
   const formatTask = (t: HomeworkTask) =>
     t.status === "完了"
-      ? `  ✅ ${t.subject} ${t.partName} ── DONE`
-      : `  ⬜ ${t.subject} ${t.partName} (${t.estimatedMinutes}分)`;
+      ? `  ✅ ${formatTaskName(t)} ── DONE`
+      : `  ⬜ ${formatTaskName(t)} (${t.estimatedMinutes}分)`;
 
   if (homework.must.length > 0) {
     lines.push("");
@@ -600,8 +614,8 @@ export function formatWeekMessage(weekly: DailyHomework[]): string[] {
       for (const t of day.must) {
         lines.push(
           t.status === "完了"
-            ? `  ✅ ${t.subject} ${t.partName} ── DONE`
-            : `  ・${t.subject} ${t.partName} (${t.estimatedMinutes}分)`,
+            ? `  ✅ ${formatTaskName(t)} ── DONE`
+            : `  ・${formatTaskName(t)} (${t.estimatedMinutes}分)`,
         );
       }
     }

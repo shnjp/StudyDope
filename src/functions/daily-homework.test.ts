@@ -9,6 +9,7 @@ import {
   findTasksBySubject,
   formatMorningMessage,
   formatProgressMessage,
+  formatTaskName,
   formatWeekMessage,
   getUpcomingTasks,
   getWeekHomework,
@@ -790,6 +791,18 @@ describe("getWeekHomework", () => {
 
 // ---- formatWeekMessage ----
 
+describe("formatTaskName", () => {
+  it("テキスト番号付きで統一表示する", () => {
+    const task = makeTask({ subject: "理科", partName: "デイリーステップ", textbookId: "530-05" });
+    expect(formatTaskName(task)).toBe("理科 デイリーステップ [530-05]");
+  });
+
+  it("テキスト番号がない毎日タスクは番号を省略する", () => {
+    const task = makeTask({ subject: "算数", partName: "基礎力トレーニング", textbookId: "" });
+    expect(formatTaskName(task)).toBe("算数 基礎力トレーニング");
+  });
+});
+
 describe("formatWeekMessage", () => {
   it("マストは全タスク列挙、normal/bonus/bigupは件数のみ表示", () => {
     const weekly: DailyHomework[] = [
@@ -809,9 +822,9 @@ describe("formatWeekMessage", () => {
 
     // 日付見出し（曜日付き）
     expect(text).toContain("6/26(金)");
-    // マストは個別に列挙される
-    expect(text).toContain("算数 確認問題 (15分)");
-    expect(text).toContain("理科 デイリーステップ (10分)");
+    // マストは個別に列挙される（タスク名はテキスト番号付き）
+    expect(text).toContain("算数 確認問題 [510-05] (15分)");
+    expect(text).toContain("理科 デイリーステップ [510-05] (10分)");
     // normal+bonus は件数・合計分の集約表示
     expect(text).toContain("BIG UP他: 2件 (25分)");
     // 個別のパート名は出さない
@@ -838,7 +851,7 @@ describe("formatWeekMessage", () => {
 
     const text = formatWeekMessage(weekly).join("\n");
 
-    expect(text).toContain("✅ 算数 確認問題 ── DONE");
+    expect(text).toContain("✅ 算数 確認問題 [510-05] ── DONE");
   });
 
   it("週合計の見込み時間を表示する", () => {
