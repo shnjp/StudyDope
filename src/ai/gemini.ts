@@ -252,12 +252,13 @@ Return JSON matching this schema:
 The child sends a message saying they finished some homework. Match it to the task list.
 
 Return JSON:
-{ "matchedTasks": string[], "subject": string | null, "unclear": boolean }
+{ "matchedTasks": string[], "subject": string | null, "unclear": boolean, "unmatchedItems": string[] }
 
 Rules:
 - matchedTasks: task names from the provided list that the child claims to have finished. Use EXACT strings from the list.
 - subject: the subject name if identifiable (算数/国語/理科/社会), null if unclear
 - unclear: true ONLY if you cannot determine any subject or task at all
+- unmatchedItems: specific homework items the reporter clearly claims to have finished but which do NOT correspond to ANY task in the provided list. Use the reporter's own wording. Return [] if everything mentioned is covered by matchedTasks/subject, or if no concrete item is named. Never include items already covered by matchedTasks or a subject-level match.
 
 Examples:
 - "さんすうおわった" → match ALL 算数 tasks, subject="算数"
@@ -266,6 +267,7 @@ Examples:
 - "デイリーステップだけ" → match all tasks named デイリーステップ across subjects
 - "おわった" (no subject hint) → unclear=true
 - "全部やった" → match ALL remaining tasks
+- "算数の総合問題と漢字ドリルやった" where 漢字ドリル is NOT in the list → match 算数 総合問題 into matchedTasks, and put "漢字ドリル" into unmatchedItems
 
 Common SAPIX abbreviations (match these to full task names in the list):
 - 基礎トレ / きそトレ → 基礎力トレーニング

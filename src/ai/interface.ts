@@ -132,6 +132,8 @@ export interface HomeworkReportParsed {
   subject: string | null;
   /** 判定が曖昧で聞き返しが必要 */
   unclear: boolean;
+  /** 報告されたがタスクリストに見つからなかった項目（認識できなかったもの・報告者の表現のまま） */
+  unmatchedItems?: string[];
 }
 
 // ---- キャラクター応答生成 ----

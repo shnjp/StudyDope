@@ -159,24 +159,41 @@ export async function startBot(): Promise<void> {
   console.log("スラッシュコマンド登録完了");
 
   // ---- 設定読み込み ----
-  const parentUserId = await readSetting("DISCORD_PARENT_USER_ID", spreadsheetId);
+  // DISCORD_PARENT_USER_ID は複数指定可（スラッシュ/空白区切り。カンマだとシートが数値扱いするため）
+  const parentUserIdsRaw = await readSetting("DISCORD_PARENT_USER_ID", spreadsheetId);
+  const parentUserIds = (parentUserIdsRaw ?? "")
+    .split(/[\s/]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
   const childChannelId = await readSetting("DISCORD_CHILD_CHANNEL_ID", spreadsheetId);
 
-  const isParent = (userId: string) => parentUserId === userId;
+  const isParent = (userId: string) => parentUserIds.includes(userId);
   const isChildChannel = (channelId: string) => childChannelId === channelId;
+
+  /** 全ての親ユーザーにDMを送る */
+  async function dmParents(content: string) {
+    for (const id of parentUserIds) {
+      try {
+        const parentUser = await client.users.fetch(id);
+        await parentUser.send(content);
+      } catch (err) {
+        console.error(`親(${id})へのDM送信エラー:`, err);
+      }
+    }
+  }
 
   // ---- イベントハンドラ ----
 
   client.once(Events.ClientReady, async (c) => {
     console.log(`✅ Bot起動完了: ${c.user.tag}`);
-    if (parentUserId) console.log(`  親ユーザーID: ${parentUserId}`);
+    if (parentUserIds.length > 0) console.log(`  親ユーザーID: ${parentUserIds.join(", ")}`);
     if (childChannelId) console.log(`  子供チャンネルID: ${childChannelId}`);
     scheduleNotifications(client, spreadsheetId, childChannelId);
 
     // 起動時: オフライン中の未返信メッセージを処理
     if (childChannelId) {
       try {
-        await processOfflineMessages(c, childChannelId, parentUserId, spreadsheetId);
+        await processOfflineMessages(c, childChannelId, parentUserIds, spreadsheetId);
       } catch (err) {
         console.error("オフラインメッセージ処理エラー:", err);
       }
@@ -314,11 +331,12 @@ export async function startBot(): Promise<void> {
         await interaction.editReply(
           `${minutes}pt使ったぜ！残高: ${result.newBalance}pt\n\n親に「iPad ${minutes}分解放してくれ」って連絡したぜ📱 ちょい待ちな！`,
         );
-        if (parentUserId) {
+        if (parentUserIds.length > 0) {
           const channel = interaction.channel;
           if (channel && "send" in channel) {
+            const mentions = parentUserIds.map((id) => `<@${id}>`).join(" ");
             await channel.send(
-              `<@${parentUserId}> 📱 iPad スクリーンタイム解放リクエスト！\n${minutes}分間の解放をお願いします（${minutes}pt消費済み）`,
+              `${mentions} 📱 iPad スクリーンタイム解放リクエスト！\n${minutes}分間の解放をお願いします（${minutes}pt消費済み）`,
             );
           }
         }
@@ -635,6 +653,99 @@ export async function startBot(): Promise<void> {
   const pendingReports = new Map<string, PendingReport>();
   const PENDING_TIMEOUT_MS = 5 * 60 * 1000; // 5分
 
+  /**
+   * タスクを完了にしてポイントを付与する共通処理。
+   * 完了報告（子供の写真フロー／親の報告）から共用する。
+   */
+  async function applyCompletionAndRewards(
+    toComplete: HomeworkTask[],
+    isEarlyCompletion: boolean,
+  ): Promise<{
+    rewards: { points: number; type: string; newBalance: number }[];
+    mustDone: number;
+    mustTotal: number;
+    allMustCompleted: boolean;
+  }> {
+    // 完了処理
+    for (const task of toComplete) {
+      if (isEarlyCompletion) {
+        await completeTaskEarly(spreadsheetId, task);
+      } else {
+        await completeTask(spreadsheetId, task);
+      }
+    }
+
+    // 完了後の進捗
+    const updatedHomework = await getTodayHomework(spreadsheetId);
+    const mustDone = updatedHomework.must.filter((t) => t.status === "完了").length;
+    const mustTotal = updatedHomework.must.length;
+    const allMustCompleted = mustDone === mustTotal && mustTotal > 0;
+
+    // ポイント付与
+    const rewards: { points: number; type: string; newBalance: number }[] = [];
+    let normalCount = 0;
+    for (const task of toComplete) {
+      const isNormal =
+        task.priority === "normal" ||
+        (task.priority === "bigup" && (task.note ?? "").includes("元normal"));
+      if (isNormal) normalCount++;
+
+      if (task.priority === "normal" || task.priority === "bonus") {
+        const r = await processRewardForCompletion(
+          spreadsheetId,
+          task.priority,
+          false,
+          task.subject,
+          task.partName,
+          undefined,
+          isNormal ? normalCount : undefined,
+        );
+        rewards.push(...r);
+      } else if (task.priority === "bigup") {
+        const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)/);
+        const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
+        const r = await processRewardForCompletion(
+          spreadsheetId,
+          "bigup",
+          false,
+          task.subject,
+          task.partName,
+          origPriority,
+          isNormal ? normalCount : undefined,
+        );
+        rewards.push(...r);
+      }
+    }
+    // マスト進捗による報酬（半分完了 / 全完了 / 全タスク完了）
+    const mustCompletedNow = toComplete.filter((t) => t.priority === "must").length;
+    const rewardAllTasks = [
+      ...updatedHomework.must,
+      ...updatedHomework.normal,
+      ...updatedHomework.bonus,
+      ...updatedHomework.bigup,
+    ];
+    const allTasksCompleted =
+      rewardAllTasks.length > 0 && rewardAllTasks.every((t) => t.status === "完了");
+    if (mustCompletedNow > 0 || allMustCompleted || allTasksCompleted) {
+      const r = await processRewardForCompletion(
+        spreadsheetId,
+        "must",
+        allMustCompleted,
+        "",
+        "",
+        undefined,
+        undefined,
+        mustCompletedNow > 0
+          ? { done: mustDone, prevDone: mustDone - mustCompletedNow, total: mustTotal }
+          : undefined,
+        allTasksCompleted,
+      );
+      rewards.push(...r);
+    }
+
+    return { rewards, mustDone, mustTotal, allMustCompleted };
+  }
+
   /** 完了報告を処理する共通関数 */
   async function processCompletionReport(
     message: {
@@ -708,16 +819,11 @@ export async function startBot(): Promise<void> {
         remainingTasks: remainingNames,
         timestamp: Date.now(),
       });
-      if (parentUserId) {
-        try {
-          const parentUser = await client.users.fetch(parentUserId);
-          const taskList = remainingNames.map((t) => `  - ${t}`).join("\n");
-          await parentUser.send(
-            `📋 AI判断保留の完了報告\n\n子供のメッセージ: 「${text}」\n写真: ${imageUrls.join("\n")}\n\n残タスク:\n${taskList}\n\n\`/タスク完了 [タスク名]\` で完了にできます。\n\`/ペンディング確認\` で一覧を確認できます。`,
-          );
-        } catch (err) {
-          console.error("親へのDM送信エラー:", err);
-        }
+      {
+        const taskList = remainingNames.map((t) => `  - ${t}`).join("\n");
+        await dmParents(
+          `📋 AI判断保留の完了報告\n\n子供のメッセージ: 「${text}」\n写真: ${imageUrls.join("\n")}\n\n残タスク:\n${taskList}\n\n\`/タスク完了 [タスク名]\` で完了にできます。\n\`/ペンディング確認\` で一覧を確認できます。`,
+        );
       }
       return;
     }
@@ -795,19 +901,11 @@ export async function startBot(): Promise<void> {
       // AI解析失敗時はテキスト特定分をそのまま完了にする
     }
 
-    // 完了処理
-    for (const task of toComplete) {
-      if (isEarlyCompletion) {
-        await completeTaskEarly(spreadsheetId, task);
-      } else {
-        await completeTask(spreadsheetId, task);
-      }
-    }
-
-    // 完了後の進捗
-    const updatedHomework = await getTodayHomework(spreadsheetId);
-    const mustDone = updatedHomework.must.filter((t) => t.status === "完了").length;
-    const mustTotal = updatedHomework.must.length;
+    // 完了処理 + ポイント付与
+    const { rewards, mustDone, mustTotal } = await applyCompletionAndRewards(
+      toComplete,
+      isEarlyCompletion,
+    );
     const bar =
       "█".repeat(Math.round((mustDone / Math.max(mustTotal, 1)) * 10)) +
       "░".repeat(10 - Math.round((mustDone / Math.max(mustTotal, 1)) * 10));
@@ -848,69 +946,6 @@ export async function startBot(): Promise<void> {
     lines.push("");
     lines.push(`マスト進捗: ${bar} ${mustDone}/${mustTotal} 完了`);
 
-    // ポイント付与
-    const allMustCompleted = mustDone === mustTotal && mustTotal > 0;
-    const rewards: { points: number; type: string; newBalance: number }[] = [];
-    let normalCount = 0;
-    for (const task of toComplete) {
-      const isNormal =
-        task.priority === "normal" ||
-        (task.priority === "bigup" && (task.note ?? "").includes("元normal"));
-      if (isNormal) normalCount++;
-
-      if (task.priority === "normal" || task.priority === "bonus") {
-        const r = await processRewardForCompletion(
-          spreadsheetId,
-          task.priority,
-          false,
-          task.subject,
-          task.partName,
-          undefined,
-          isNormal ? normalCount : undefined,
-        );
-        rewards.push(...r);
-      } else if (task.priority === "bigup") {
-        const origMatch = task.note?.match(/BIGUP\(元(normal|bonus)/);
-        const origPriority = (origMatch?.[1] as "normal" | "bonus") ?? "normal";
-        const r = await processRewardForCompletion(
-          spreadsheetId,
-          "bigup",
-          false,
-          task.subject,
-          task.partName,
-          origPriority,
-          isNormal ? normalCount : undefined,
-        );
-        rewards.push(...r);
-      }
-    }
-    // マスト進捗による報酬（半分完了 / 全完了 / 全タスク完了）
-    const mustCompletedNow = toComplete.filter((t) => t.priority === "must").length;
-    const rewardAllTasks = [
-      ...updatedHomework.must,
-      ...updatedHomework.normal,
-      ...updatedHomework.bonus,
-      ...updatedHomework.bigup,
-    ];
-    const allTasksCompleted =
-      rewardAllTasks.length > 0 && rewardAllTasks.every((t) => t.status === "完了");
-    if (mustCompletedNow > 0 || allMustCompleted || allTasksCompleted) {
-      const r = await processRewardForCompletion(
-        spreadsheetId,
-        "must",
-        allMustCompleted,
-        "",
-        "",
-        undefined,
-        undefined,
-        mustCompletedNow > 0
-          ? { done: mustDone, prevDone: mustDone - mustCompletedNow, total: mustTotal }
-          : undefined,
-        allTasksCompleted,
-      );
-      rewards.push(...r);
-    }
-
     lines.push("");
     lines.push(characterLine);
 
@@ -928,17 +963,110 @@ export async function startBot(): Promise<void> {
     await channel.send(lines.join("\n"));
 
     // 丸写し疑惑 → 親にDM
-    if (hasCopyingSuspicion && parentUserId) {
-      try {
-        const parentUser = await client.users.fetch(parentUserId);
-        const subjects = [...new Set(toComplete.map((t) => t.subject))].join("・");
-        await parentUser.send(
-          `⚠️ 丸写し疑惑の報告\n\n${subjects}の宿題写真で丸写しの可能性が検出されました。\n対象: ${completedNames}\n\n確認をお願いします。`,
-        );
-      } catch (err) {
-        console.error("親へのDM送信エラー:", err);
+    if (hasCopyingSuspicion && parentUserIds.length > 0) {
+      const subjects = [...new Set(toComplete.map((t) => t.subject))].join("・");
+      await dmParents(
+        `⚠️ 丸写し疑惑の報告\n\n${subjects}の宿題写真で丸写しの可能性が検出されました。\n対象: ${completedNames}\n\n確認をお願いします。`,
+      );
+    }
+  }
+
+  /**
+   * 親による完了報告（写真なし）を処理する。
+   * 親はまとめて複数を報告でき、写真検証なしで完了扱いにする。
+   * 認識できなかった項目はその旨をコメントする。
+   * 完了報告として処理した場合は true、対象外（雑談など）で chat に流すべき場合は false を返す。
+   */
+  async function processParentCompletionReport(
+    message: { reply: (content: string) => Promise<unknown> },
+    text: string,
+  ): Promise<boolean> {
+    const homework = await getTodayHomework(spreadsheetId);
+    const allTasks = [...homework.must, ...homework.normal, ...homework.bonus, ...homework.bigup];
+    let remaining = allTasks.filter((t) => t.status !== "完了");
+    let isEarlyCompletion = false;
+
+    // 今日分が全完了 → 先取り対象を候補にする
+    if (remaining.length === 0) {
+      const upcoming = await getUpcomingTasks(spreadsheetId);
+      if (upcoming.length === 0) return false; // やることがない → chat へ
+      remaining = upcoming;
+      isEarlyCompletion = true;
+    }
+
+    const analyzer = new GeminiAnalyzer();
+    const remainingNames = remaining.map((t) => `${t.subject}: ${t.partName}`);
+    const parsed = await analyzer.parseHomeworkReport(text, remainingNames);
+
+    // 完了報告として解釈できない（雑談など） → chat に流す
+    if (
+      parsed.unclear &&
+      parsed.matchedTasks.length === 0 &&
+      !parsed.subject &&
+      (parsed.unmatchedItems?.length ?? 0) === 0
+    ) {
+      return false;
+    }
+
+    let toComplete = matchTasksByName(parsed.matchedTasks, remaining);
+    if (toComplete.length === 0 && parsed.subject) {
+      toComplete = remaining.filter((t) => t.subject === parsed.subject);
+    }
+
+    // 当日分でマッチしない & 先取りでない → 先取り対象を再解析
+    if (toComplete.length === 0 && !isEarlyCompletion) {
+      const upcoming = await getUpcomingTasks(spreadsheetId);
+      if (upcoming.length > 0) {
+        const upcomingNames = upcoming.map((t) => `${t.subject}: ${t.partName}`);
+        const reParsed = await analyzer.parseHomeworkReport(text, upcomingNames);
+        let upMatch = matchTasksByName(reParsed.matchedTasks, upcoming);
+        if (upMatch.length === 0 && reParsed.subject) {
+          upMatch = upcoming.filter((t) => t.subject === reParsed.subject);
+        }
+        if (upMatch.length > 0) {
+          toComplete = upMatch;
+          isEarlyCompletion = true;
+        }
       }
     }
+
+    const unmatched = parsed.unmatchedItems ?? [];
+
+    // 完了できるものも認識できなかったものもない → chat に流す
+    if (toComplete.length === 0 && unmatched.length === 0) {
+      return false;
+    }
+
+    const lines: string[] = [];
+
+    if (toComplete.length > 0) {
+      const { rewards } = await applyCompletionAndRewards(toComplete, isEarlyCompletion);
+      lines.push(isEarlyCompletion ? "🚀 先取りで完了にしたぜ！" : "完了にしといたぜ💪");
+      for (const t of toComplete) {
+        lines.push(`  ✅ ${t.subject} ${t.partName}`);
+      }
+      if (rewards.length > 0) {
+        const lastBalance = rewards[rewards.length - 1].newBalance;
+        const totalPoints = rewards.reduce((s, r) => s + r.points, 0);
+        lines.push("");
+        lines.push(`⭐ +${totalPoints}pt ゲット！`);
+        for (const r of rewards) {
+          lines.push(`  ・${r.type} +${r.points}pt`);
+        }
+        lines.push(`残高: ${lastBalance}pt`);
+      }
+    }
+
+    if (unmatched.length > 0) {
+      if (lines.length > 0) lines.push("");
+      lines.push("⚠️ これは登録できなかったぜ（今日のタスクに見つからなかった）:");
+      for (const item of unmatched) {
+        lines.push(`  ・${item}`);
+      }
+    }
+
+    await message.reply(lines.join("\n"));
+    return true;
   }
 
   // ---- チャット応答 ----
@@ -1013,6 +1141,22 @@ export async function startBot(): Promise<void> {
     // ---- #5: 子供CH + 親 + 写真あり → テキスト登録等（TODO） ----
     // if (inChildChannel && isParent(userId) && hasImage) { ... }
 
+    // ---- #5b: 子供CH + 親 + テキストのみ → 親による完了報告（写真なしで完了扱い） ----
+    if (
+      inChildChannel &&
+      isParent(userId) &&
+      !hasImage &&
+      rawText &&
+      !message.mentions.has(client.user!)
+    ) {
+      try {
+        const handled = await processParentCompletionReport(message, rawText);
+        if (handled) return;
+      } catch (err) {
+        console.error("親の完了報告処理エラー:", err);
+      }
+    }
+
     // ---- #6: 子供CH + 第三者 → 無視（メンション時のみ#8へ） ----
     // （#8で処理されるのでここでは何もしない）
 
@@ -1061,7 +1205,7 @@ const OFFLINE_MSG_MAX_AGE_MS = 12 * 60 * 60 * 1000; // 12時間
 async function processOfflineMessages(
   client: Client<true>,
   childChannelId: string,
-  parentUserId: string | undefined,
+  parentUserIds: string[],
   spreadsheetId: string,
 ): Promise<void> {
   const channel = await client.channels.fetch(childChannelId);
@@ -1093,7 +1237,7 @@ async function processOfflineMessages(
   const targets = [...messages.values()]
     .filter((msg) => {
       if (msg.author.bot) return false;
-      if (parentUserId && msg.author.id === parentUserId) return false;
+      if (parentUserIds.includes(msg.author.id)) return false;
       if (msg.createdTimestamp <= botLastMessageTime) return false;
       if (now - msg.createdTimestamp > OFFLINE_MSG_MAX_AGE_MS) return false;
       if (repliedToIds.has(msg.id)) return false;
