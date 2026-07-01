@@ -1,4 +1,10 @@
 import { Command } from "commander";
+import {
+  formatMorningMessage,
+  formatProgressMessage,
+  getHomeworkForDate,
+  getTodayHomework,
+} from "../functions/daily-homework.js";
 import { type Assignment, type ScheduleResult, generateSchedule } from "../functions/scheduler.js";
 
 function formatResult(result: ScheduleResult): void {
@@ -73,6 +79,30 @@ const generateCommand = new Command("generate")
     }
   });
 
+const todayCommand = new Command("today")
+  .description("TODAY'S MISSION 通知メッセージをそのまま出力する（デバッグ用）")
+  .option("--date <date>", "対象日 (YYYY-MM-DD)。省略時は今日")
+  .option("--progress", "朝の通知ではなく進捗表示（完了/未完了付き）で出力する")
+  .action(async (options: { date?: string; progress?: boolean }) => {
+    const spreadsheetId = process.env.SPREADSHEET_ID;
+    if (!spreadsheetId) {
+      console.error("SPREADSHEET_ID が未設定です");
+      process.exit(1);
+    }
+
+    // --date 指定時はその日を、省略時はリセット時刻を考慮した「今日」を取得
+    // （getTodayHomework は BigUp 動的提案も詰めるため通知に最も近い）
+    const homework = options.date
+      ? await getHomeworkForDate(spreadsheetId, options.date)
+      : await getTodayHomework(spreadsheetId);
+
+    const message = options.progress
+      ? formatProgressMessage(homework)
+      : formatMorningMessage(homework);
+    console.log(message);
+  });
+
 export const homeworkCommand = new Command("homework")
   .description("子供の宿題スケジュール管理")
-  .addCommand(generateCommand);
+  .addCommand(generateCommand)
+  .addCommand(todayCommand);
